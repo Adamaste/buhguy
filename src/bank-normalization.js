@@ -107,6 +107,10 @@ export function normalizeYandexBankEvent(input) {
     && metadata.sourcePackage === YANDEX_PAY_SOURCE_PACKAGE
     && metadata.notificationChannel === YANDEX_PAY_NOTIFICATION_CHANNEL;
 
+  const nonCompletedPurchase = /(?:^|[^\p{L}])(?:отмен[а-яё]*|отклон[а-яё]*|подтвердите|подтверждение|код\s+подтверждения|не\s+(?:прош[а-яё]*|удалось|проведен[а-яё]*))(?!\p{L})/iu;
+  if (isPurchase && [title, body, normalizeWhitespace(payload.text)].some(value => nonCompletedPurchase.test(value))) {
+    return incomplete({ occurred, amount, hasCurrency, hasFinancialMarker });
+  }
   if (!isPurchase && !isIncoming) return incomplete({ occurred, amount, hasCurrency, hasFinancialMarker });
   if (!amount || !occurred || !hasCurrency) return incomplete({ occurred, amount, hasCurrency, hasFinancialMarker: true });
 

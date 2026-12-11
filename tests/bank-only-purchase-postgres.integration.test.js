@@ -125,6 +125,24 @@ integration('bank-only purchase uses ACTIVE ledger, defers receipt candidates, a
     await pool.query(await readFile(new URL('../db/analytics/011_canonical_spending_analytics_v1.sql', import.meta.url), 'utf8'));
     const now = new Date();
 
+    const yandex = await createContext(pool, 'com.yandex.bank');
+    for (const [description, expected] of [
+      ['Покупка на 123.50 RUB отменена', 'BLOCKED'],
+      ['Покупка на 123.50 RUB. Подтвердите операцию', 'BLOCKED'],
+      ['Покупка на 123.50 RUB ТЕСТМАРКЕТ', 'PERSISTED'],
+    ]) {
+      const normalized = normalizeBankEvent({
+        eventTime: new Date(now.getTime() - 60000).toISOString(),
+        ingestionMetadata: { adapter: 'android-notification', provider: yandex.provider,
+          sourcePackage: yandex.provider, schemaVersion: '1', notificationChannel: 'notification_channel_1' },
+        payload: { title: 'Тестмаркет', description },
+      });
+      const { bankTransactionId } = await createTransaction(pool, yandex, normalized);
+      const result = await writeBankOnlyPurchase(pool, { bankTransactionId, optIn: optIn(yandex.scopeKey, now), now });
+      assert.equal(result.status, expected);
+      assert.equal(await activePurchaseLedgerCount(pool, yandex), expected === 'PERSISTED' ? 1 : 0);
+    }
+
     const bankOnly = await createContext(pool, 'bank.example');
     const bankOnlyTx = await createTransaction(pool, bankOnly, { amount: '83.41', merchant: 'Synthetic bank merchant' });
     const saved = await writeBankOnlyPurchase(pool, { bankTransactionId: bankOnlyTx.bankTransactionId, optIn: optIn(bankOnly.scopeKey, now) });
