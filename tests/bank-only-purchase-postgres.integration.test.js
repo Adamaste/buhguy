@@ -138,8 +138,8 @@ integration('bank-only purchase uses ACTIVE ledger, defers receipt candidates, a
         payload: { title: 'Тестмаркет', description },
       });
       const { bankTransactionId } = await createTransaction(pool, yandex, normalized);
-      const result = await writeBankOnlyPurchase(pool, { bankTransactionId, optIn: optIn(yandex.scopeKey, now), now });
-      assert.equal(result.status, expected);
+      const result = await writeBankOnlyPurchase(pool, { bankTransactionId, optIn: optIn(yandex.scopeKey, now), now: (await pool.query('SELECT clock_timestamp() AS ts')).rows[0].ts });
+      assert.equal(result.status, expected, result.reasonCode);
       assert.equal(await activePurchaseLedgerCount(pool, yandex), expected === 'PERSISTED' ? 1 : 0);
     }
 

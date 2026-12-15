@@ -59,3 +59,20 @@ test('HTTP rejects disabled and invalid credentials with the same generic respon
     assert.deepEqual(bodies, bodies.map(() => ({ status: 401, body: '{"status":"unauthorized","code":"AUTHENTICATION_FAILED"}' })));
   });
 });
+
+import { eventRejection } from '../src/bank-ingestion-http.js';
+
+test('clean start uses original UTC notification time across providers, never retry time', () => {
+  const at = '2026-12-20T12:00:00.000Z';
+  const start = Date.parse(at);
+  const base = { sourceEventId: 'test', eventTime: at, observedAt: at };
+  const reject = patch => eventRejection({ ...base, ...patch }, start, start + 5000);
+  assert.throws(() => createBankIngestionServer({ eventStartAt: '2026-02-31T12:00:00.000Z' }));
+  assert.equal(reject({}), null);
+  for (const provider of ['yandex', 'alfa', 'sber', 'tbank']) {
+    assert.equal(reject({ ingestionMetadata: { provider }, eventTime: '2026-12-20T11:59:59.999Z' }), 'BEFORE_BANK_START');
+  }
+  for (const patch of [{ eventTime: null }, { eventTime: '2026-12-20' }, { sourceEventId: '' },
+    { observedAt: '2026-12-20T12:00:09Z' }, { observedAt: '2026-12-20T11:59:59Z' },
+    { eventTime: '2026-02-31T12:00:00Z' }, { payload: { occurredAt: '2026-10-01T12:00:00Z' } }]) assert.ok(reject(patch));
+});

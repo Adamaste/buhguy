@@ -472,3 +472,31 @@ integration('bank source provisioning is DML-only, non-upserting, safe, and idem
     await pool.query('DELETE FROM persons WHERE person_key=$1', [person.person_key]);
   } finally { await pool.end(); }
 });
+
+import { createBankIngestionServer } from '../src/bank-ingestion-http.js';
+
+integration('clean start rejects retries before observation and accepts one new event per source', async () => {
+  const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
+  const sourceKey = 'restart-' + crypto.randomUUID();
+  const eventStartAt = '2026-12-20T12:00:00.000Z';
+  const server = createBankIngestionServer({ pool, eventStartAt, now: () => new Date('2026-12-21T00:00:00Z') });
+  try {
+    await createBankSource(pool, { sourceKey, sourceType: 'ANDROID_NOTIFICATION', displayName: 'Clean fixture' });
+    const cred = await createBankDeviceCredential(pool, { sourceKey, displayName: 'Synthetic' });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const send = async (eventTime, sourceEventId) => {
+      const r = await fetch('http://127.0.0.1:' + server.address().port + '/api/v1/bank/events', {
+        method: 'POST', headers: { authorization: 'Bearer ' + cred.token, 'content-type': 'application/json' },
+        body: JSON.stringify({ sourceKey, sourceEventId, observedAt: eventStartAt, eventTime,
+          payload: { amount: '10.00', currency: 'RUB', direction: 'DEBIT' } }),
+      });
+      return [r.status, (await r.json()).status];
+    };
+    const counts = async () => (await pool.query('SELECT o.id,t.id FROM bank_event_observations o JOIN bank_sources s ON s.id=o.bank_source_id LEFT JOIN bank_transactions t ON t.observation_id=o.id WHERE s.source_key=$1', [sourceKey])).rowCount;
+    for (const time of [null, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z']) assert.deepEqual(await send(time, 'old'), [422,'rejected']);
+    assert.equal(await counts(), 0);
+    assert.equal((await send(eventStartAt, 'new'))[1], 'created');
+    assert.equal((await send(eventStartAt, 'new'))[1], 'duplicate');
+    assert.equal(await counts(), 1);
+  } finally { server.close(); await pool.end(); }
+});

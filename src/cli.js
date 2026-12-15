@@ -629,7 +629,7 @@ export async function main(argv = process.argv.slice(2), {
           deferInitialSync: false,
           sync: async () => {
             progress('Initial sync started.');
-            const syncResult = await syncReceipts({ client: sourceClient, repository, accountKey: user.sourceKey, sourceContext: { sourceId: sourceRow.id, sourceKey: user.sourceKey }, normalizer: (receiptId) => normalizeAndStoreReceipt(pool, receiptId), logger });
+            const syncResult = await syncReceipts({ accountingStartAt: process.env.BANK_EVENT_START_AT, client: sourceClient, repository, accountKey: user.sourceKey, sourceContext: { sourceId: sourceRow.id, sourceKey: user.sourceKey }, normalizer: (receiptId) => normalizeAndStoreReceipt(pool, receiptId), logger });
             progress(`Initial sync completed: fetched=${syncResult.fetched ?? 0}, errors=${syncResult.errors ?? 0}.`);
             progress('Accounting catch-up started for all normalized receipts in the household scope.');
             const accounting = await runAccountingCatchup(pool, { scopeKey: 'default', logger });
@@ -736,6 +736,10 @@ export async function main(argv = process.argv.slice(2), {
   }
 
   if (command === 'sync') {
+    const start = process.env.BANK_EVENT_START_AT;
+    if (start !== undefined && (!Number.isFinite(Date.parse(start)) || new Date(start).toISOString() !== start)) {
+      throw new Error('Invalid BANK_EVENT_START_AT');
+    }
     const pool = createPool();
     try {
       await assertSchemaCurrent(pool);
@@ -749,6 +753,7 @@ export async function main(argv = process.argv.slice(2), {
           const scopeKey = effectiveAccountingScopeKey(source, args['scope-key'] ?? null);
           const sourceClient = new FnsClient({ fetchImpl, sessionStore: new SessionStore({ stateDir: source.sessionDir }) , logger });
           const syncResult = await syncReceipts({
+            accountingStartAt: start,
             client: sourceClient,
             repository,
             normalizer: (receiptId) => normalizeAndStoreReceipt(pool, receiptId),

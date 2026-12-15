@@ -194,3 +194,23 @@ test('resolved receipt with missing current normalization is recovered from cano
   assert.equal(first.errors, 0);
   assert.equal(second.errors, 0);
 });
+
+test('resolved FNS history and missing dates cannot seed accounting after restart', async () => {
+  const calls = [];
+  const accountingStartAt = '2026-12-20T12:00:00.000Z';
+  const repository = { ...repositoryFixture(), async updateSourceSyncState() {},
+    async upsertSourceReceiptReference({sourceReceiptId}) { return {status:'RESOLVED',receipt_id:sourceReceiptId}; },
+    async hasCurrentNormalization() { return false; },
+    pool: { async query(sql,[id,start]) {
+      assert.match(sql,/date_time >=/);
+      assert.equal(start, accountingStartAt);
+      return { rows:[{eligible:[null,false,true][id-1]}] };
+    } },
+  };
+  const result = await syncReceipts({ repository, accountingStartAt, sourceContext:{ sourceId:1 },
+    client:{ async listReceipts(){ return {receipts:[1,2,3].map(id=>({id})),hasMore:false}; } },
+    normalizer: async id => { calls.push(id); return {facts:{normalizationStatus:'READY'}}; },
+  });
+  assert.equal(result.errors,0);
+  assert.deepEqual(calls,[3]);
+});

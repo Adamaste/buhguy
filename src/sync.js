@@ -2,7 +2,7 @@ import { normalizeReceiptDetail } from './normalize.js';
 import { SessionExpiredError } from './errors.js';
 import { isKnownFnsDetailUnavailable, safeDetailErrorFields } from './fns-detail-errors.js';
 
-export async function syncReceipts({ client, repository, normalizer = null, matcher = null, returnMatcher = null, standaloneMatcher = null, ledgerRefresher = null, detailErrorClassifier = isKnownFnsDetailUnavailable, accountKey = 'default', sourceContext = null, pageSize = 50, normalizationVersion = 'fiscal-normalizer-v1', logger = console }) {
+export async function syncReceipts({ accountingStartAt, client, repository, normalizer = null, matcher = null, returnMatcher = null, standaloneMatcher = null, ledgerRefresher = null, detailErrorClassifier = isKnownFnsDetailUnavailable, accountKey = 'default', sourceContext = null, pageSize = 50, normalizationVersion = 'fiscal-normalizer-v1', logger = console }) {
   const startedAt = new Date().toISOString();
   await repository.updateSyncState(accountKey, { startedAt, finishedAt: null, error: null });
   if (sourceContext?.sourceId) await repository.updateSourceSyncState(sourceContext.sourceId, { startedAt, fetched: 0, inserted: 0, replayed: 0 });
@@ -35,6 +35,12 @@ export async function syncReceipts({ client, repository, normalizer = null, matc
     const processSavedReceipt = async ({ saved, summary, recovered = false }) => {
       if (!normalizer || !saved?.id) return;
       try {
+        // Keep pre-launch FNS history visible without deriving facts for the scope-wide catch-up.
+        if (accountingStartAt !== undefined) {
+          const row = await repository.pool.query(
+            'SELECT date_time >= $2::timestamptz AS eligible FROM receipts WHERE id=$1', [saved.id, accountingStartAt]);
+          if (row.rows[0]?.eligible !== true) return;
+        }
         const normalized = await normalizer(saved.id);
         const status = normalized?.facts?.normalizationStatus;
         if (status === 'READY') result.normalization_ready_count += 1;
