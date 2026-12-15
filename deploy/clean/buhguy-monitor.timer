@@ -1,0 +1,10 @@
+[Unit]
+Description=Buhguy periodic health checks
+
+[Timer]
+OnActiveSec=1min
+OnUnitInactiveSec=5min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target
