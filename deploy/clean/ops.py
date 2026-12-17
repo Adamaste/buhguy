@@ -59,13 +59,15 @@ def cipher(create=False):
             f.write(win32crypt.CryptProtectData(Fernet.generate_key(),None,None,None,None,1))
     require(p.is_file(),'DPAPI key missing')
     return Fernet(win32crypt.CryptUnprotectData(p.read_bytes(),None,None,None,1)[1])
-def sandbox(script, data=None, cold=False):
+def sandbox(script, data=None, cold=False, clean_only=False):
     cmd=['docker','run','--rm','-i','--network','none','--read-only','--log-driver','none',
          '--ulimit','core=0','--user','postgres','--tmpfs','/sandbox:rw,mode=0700,uid=999,gid=999,size=2500m',
          '--tmpfs','/tmp:rw,size=32m','--mount',f'type=bind,src={kit},dst=/kit,readonly',
          '--mount',f'type=bind,src={reader},dst=/reader.sql,readonly']
     if cold:
         cmd+=['--mount',f"type=bind,src={Path(c['cold'])/'cluster.tar.gz'},dst=/source/cluster.tar.gz,readonly"]
+    if clean_only:
+        cmd += ['-e', 'CLEAN_ONLY=1']
     return run(cmd+['--entrypoint','bash',c['pg'],'/kit/'+script],script,data)
 def archive(parts):
     b=io.BytesIO()
