@@ -103,7 +103,7 @@ if [[ $operation = rebuild ]]; then
     if ! runuser -u postgres -- psql -XAtq -d postgres -c "select 1 from pg_database where datname='$db'" | grep -qx 1; then
       runuser -u postgres -- createdb "$db"
     fi
-    runuser -u postgres -- env PGDATABASE="$db" READER="$work/reader.sql" bash "$work/load.sh" "$work/db"
+    runuser -u postgres -- env CLEAN_ONLY=1 PGDATABASE="$db" READER="$work/reader.sql" bash "$work/load.sh" "$work/db"
     touch "$state/database"
   fi
   if [[ ! -e $state/units ]]; then

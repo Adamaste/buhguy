@@ -120,6 +120,15 @@ def package(db,state,source):
     payload['manifest.json']=json.dumps(meta,sort_keys=True).encode()
     payload['SHA256SUMS']=''.join(digest(v)+'  '+k+'\n' for k,v in payload.items()).encode()
     return archive(payload)
+def for_rebuild(raw):
+    from clean_db import rebuild_database
+    validate(raw)
+    files=unpack(raw,['database.tgz','state.tgz','manifest.json','SHA256SUMS'])
+    db=rebuild_database(files['database.tgz'])
+    with tarfile.open(fileobj=io.BytesIO(db)) as t:
+        require(t.extractfile('counts').read().strip()==b'0|0|0|2','projection')
+    return archive({'database.tgz':db,'state.tgz':files['state.tgz'],'SHA256SUMS':(digest(db)+'  database.tgz\n'+digest(files['state.tgz'])+'  state.tgz\n').encode()})
+
 def validate(raw):
     parts=unpack(raw,['database.tgz','state.tgz','manifest.json','SHA256SUMS'])
     meta=json.loads(parts['manifest.json'])
@@ -153,8 +162,12 @@ def backup(cold):
     require(not target.exists(),'collision')
     partial.rename(target)
     print('BACKUP PASS',target.name,digest(token))
-def verify_copy(p):
-    raw=cipher().decrypt(p.read_bytes())
+def verify_copy(p,portable=False):
+    if portable:
+        from portable import prompt,unlock
+        raw=unlock(p.read_bytes(),prompt())
+    else:
+        raw=cipher().decrypt(p.read_bytes())
     meta=validate(raw)
     require(b'ROUNDTRIP_OK' in sandbox('sandbox.sh',raw),'roundtrip')
     print('RESTORE and rotation PASS',meta['counts'],meta['postgres'])
@@ -193,7 +206,7 @@ def remote(operation, sha='', release=None, raw=None, machine='', name='', check
     if release:
         files['release.tgz']=release[0]
     if raw is not None:
-        files.update(unpack(raw,['database.tgz','state.tgz','manifest.json','SHA256SUMS']))
+        files.update(unpack(for_rebuild(raw),['database.tgz','state.tgz','SHA256SUMS']))
     files['transport.sha256']=''.join(digest(v)+'  '+k+'\n' for k,v in files.items()).encode()
     bootstrap="""set -eu; umask 077; ulimit -c 0
 test "$(id -u)" = 0
@@ -255,6 +268,7 @@ def main():
     parser.add_argument('--cold',action='store_true')
     parser.add_argument('--sandbox',action='store_true')
     parser.add_argument('--archive')
+    parser.add_argument('--portable',action='store_true')
     parser.add_argument('--sha')
     parser.add_argument('--fresh-machine-id')
     a=parser.parse_args()
@@ -270,6 +284,27 @@ def main():
     require(re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9.-]+', c['host']),'invalid alias')
     require(c['db']=='finance_receipt_collector' and c['devices']==2 and c['repo']=='Adamaste/buhguy' and c['branch']=='master','unsupported configuration')
     require(all(re.fullmatch('[a-z_]+',t) for t in c['tables']) and c['tables']==json.loads((kit/'config.json').read_text())['tables'],'unsafe table selection')
+    if a.action=='BACKUP' and a.portable:
+        from portable import prompt,lock,unlock
+        require(a.archive and re.fullmatch(r'clean-\d{8}T\d{6}Z-[a-f0-9]{8}\.bg',a.archive),'source .bg required')
+        p=vault/a.archive
+        target=p.with_suffix('.portable')
+        require(not target.exists() and not p.is_symlink(),'use an unused destination')
+        raw=cipher().decrypt(p.read_bytes())
+        validate(raw)
+        if a.dry_run:
+            print('PASS encrypted source')
+            return
+        secret=prompt(True)
+        sealed=lock(raw,secret)
+        require(unlock(sealed,secret)==raw,'portable verification')
+        with target.open('xb') as f:
+            f.write(sealed)
+            f.flush()
+            os.fsync(f.fileno())
+        require(unlock(target.read_bytes(),secret)==raw,'portable disk verification')
+        print('PASS portable encryption',target.name)
+        return
     if a.action=='BACKUP':
         require(not a.sandbox,'use --cold for initial offline backup')
         if a.dry_run:
@@ -280,16 +315,28 @@ def main():
         return
     require(not a.cold and a.archive and re.fullmatch(r'clean-\d{8}T\d{6}Z-[a-f0-9]{8}\.bg',a.archive),'specify verified --archive basename')
     p=vault/a.archive
-    require(p.is_file() and p.resolve().parent==vault.resolve() and not p.is_symlink(),'missing archive')
+    require((a.portable or p.is_file()) and p.resolve().parent==vault.resolve() and not p.is_symlink(),'missing archive')
     sha=a.sha or git('rev-parse','HEAD')
     require(re.fullmatch('[a-f0-9]{40}',sha),'full SHA required')
+    if a.portable:
+        p=p.with_suffix('.portable')
+        require(p.is_file() and not p.is_symlink(),'missing portable archive')
     if a.dry_run:
-        validate(cipher().decrypt(p.read_bytes()))
+        if a.portable:
+            from portable import unlock,prompt
+            validate(unlock(p.read_bytes(),prompt()))
+        else: validate(cipher().decrypt(p.read_bytes()))
         print('PASS preflight only: local dependencies, encrypted manifest. No remote action.')
         return
-    raw=verify_copy(p)
+    raw=verify_copy(p,a.portable)
     if a.sandbox:
-        negatives(p)
+        if not a.portable: negatives(p)
+        from portable import lock
+        secret=secrets.token_bytes(32)
+        isolated=run([sys.executable,'-I','-B',str(kit/'portable.py')],'portable',secret+lock(raw,secret))
+        require(isolated==raw,'portable roundtrip')
+        raw=isolated
+        print('PASS independent passphrase process')
         release=build(sha)
         integration(raw,release,sha)
         return
@@ -317,7 +364,7 @@ def integration(raw,release,sha):
     spec=b'FROM '+c['node'].encode()+b' AS node\nFROM '+c['pg'].encode()+b'\nCOPY --from=node /usr/local/bin/node /usr/local/bin/node\n'
     tag='buhguy-trial:'+digest(spec)[:12]
     run(['docker','build','--network=none','-q','-t',tag,'-'],'offline image',spec)
-    data=unpack(raw,['database.tgz','state.tgz','manifest.json','SHA256SUMS'])
+    data=unpack(for_rebuild(raw),['database.tgz','state.tgz','SHA256SUMS'])
     data.update({'release.tgz':release[0],'sha':sha.encode(),'manifest':release[1].encode()})
     result=run(['docker','run','--rm','-i','--network','none','--read-only','--log-driver','none','--ulimit','core=0',
                 '--tmpfs','/sandbox:rw,exec,size=1800m','--tmpfs','/tmp:rw,size=32m','--mount',f'type=bind,src={kit},dst=/kit,readonly',

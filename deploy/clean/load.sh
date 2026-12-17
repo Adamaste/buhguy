@@ -17,7 +17,15 @@ test "$(sql -c 'show server_version_num')" -lt 190000
   echo '\gexec'
 ) | sql -1 -f - >/dev/null
 test "$(sql -c "select count(*),count(distinct fns_id),(select count(*) from receipt_items),(select count(*) from bank_device_credentials where enabled and revoked_at is null) from receipts")" = "$(cat counts)"
-for t in receipts receipt_items receipt_raw receipt_source_observations bank_device_credentials bank_sources; do
+tables=(receipts receipt_items receipt_raw receipt_source_observations bank_device_credentials bank_sources)
+if [[ ${CLEAN_ONLY:-0} = 1 ]]; then
+  test "$(cat counts)" = '0|0|0|2'
+  tables=(bank_device_credentials bank_sources)
+  for t in receipts receipt_items receipt_raw receipt_source_observations fns_source_receipt_refs fns_source_sync_state sync_state; do
+    test "$(sql -c "select count(*) from $t")" = 0
+  done
+fi
+for t in "${tables[@]}"; do
   sql -c "COPY (SELECT row_to_json(r)::text FROM public.$t r ORDER BY row_to_json(r)::text COLLATE \"C\") TO STDOUT" | sha256sum >> restored
 done
 cmp -s rows restored

@@ -16,7 +16,7 @@ for pass in 1 2; do
   bash /kit/select.sh "$PWD/releases" "$sha" "$hash" publish release.tgz
   bash /kit/select.sh "$PWD/releases" "$sha" "$hash" activate
   if [[ $pass = 1 ]]; then
-    (cd data; gosu postgres env TRIAL_DIR=/sandbox/data bash /kit/sandbox.sh) < input
+    (cd data; gosu postgres env CLEAN_ONLY=1 TRIAL_DIR=/sandbox/data bash /kit/sandbox.sh) < input
   fi
   cd /sandbox/releases/current
   gosu postgres env PGHOST=/sandbox/data PGDATABASE=finance_receipt_collector PGUSER=receipt_collector BANK_EVENT_START_AT=2099-01-01T00:00:00.000Z node --input-type=module <<'JS'
