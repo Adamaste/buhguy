@@ -187,6 +187,12 @@ if [[ $old != "$sha" || ! -f $state/started-$sha ]]; then
   touch "$state/started-$sha"
 fi
 health
+if [[ $operation = rebuild ]]; then
+  verify_phase=bootstrap
+  source "$work/verify.sh"
+  touch "$state/bootstrap-complete"
+  exit 0
+fi
 if [[ $operation = rebuild && ! -e $state/sync ]]; then
   systemctl start "$sync.service"
   touch "$state/sync"

@@ -220,7 +220,10 @@ bash host.sh"""
     result=run(['ssh','-T','-oBatchMode=yes','-oStrictHostKeyChecking=yes','-oConnectTimeout=12',
                 '-oClearAllForwardings=yes',c['host'],'bash -c '+shlex.quote(bootstrap)],
                operation,archive(files),timeout=3600)
-    if operation not in ('capture','collect'):
+    if operation == 'rebuild':
+        require(result.rstrip().endswith(b'BOOTSTRAP_VERIFY_OK NEEDS_EXTERNAL_VALIDATION'),'bootstrap verification')
+        print('PASS bootstrap; NEEDS_EXTERNAL_VALIDATION')
+    elif operation not in ('capture','collect'):
         require(result.rstrip().endswith(b'VERIFY_OK'),'remote verification')
         print('PASS server',operation)
     return result

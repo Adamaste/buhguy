@@ -3,8 +3,22 @@ set -euo pipefail
 test "$(readlink "$root/current")" = "$sha"
 node "$root/current/deploy/runtime-release.mjs" verify --release-dir "$root/$sha" --sha "$sha" --manifest-sha256 "$(sha256sum "$root/current/release-manifest.json"|cut -d' ' -f1)"
 pg_isready -q
-for unit in postgresql@18-main finance-bank-ingestion caddy receipt-collector-sync.timer receipt-collector-pg-backup.timer buhguy-monitor.timer; do systemctl is-active --quiet "$unit"; done
+for unit in postgresql@18-main finance-bank-ingestion caddy; do systemctl is-active --quiet "$unit"; done
 health
+test "$(sql -c "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind='r' and has_table_privilege('chatgpt_reader',c.oid,'SELECT,INSERT,DELETE,UPDATE')")" = 0
+test "$(sql -c "select count(*) from bank_device_credentials c join bank_sources s on s.id=c.bank_source_id where c.enabled and s.enabled and c.revoked_at is null and c.secret_hash ~ '^[0-9a-f]{64}$'")" = "$devices"
+test "$(sql -c "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='chatgpt_accounting' and c.relkind='v' and has_table_privilege('chatgpt_reader',c.oid,'SELECT') and not has_table_privilege('chatgpt_reader',c.oid,'INSERT,DELETE,UPDATE')")" = 30
+test -s /etc/finance-receipt-collector/fns-sources.json
+test -n "$(find /var/lib/finance-receipt-collector -name session.json -type f -size +0c -print -quit)"
+caddy validate --config /etc/caddy/Caddyfile >/dev/null
+for unit in receipt-collector-sync.service receipt-collector-pg-backup.service buhguy-monitor.service; do test "$(systemctl show "$unit" -p LoadState --value)" = loaded; done
+space
+if [[ ${verify_phase:-operational} = bootstrap ]]; then
+  for table in bank_event_observations bank_transactions ledger_entries; do test "$(sql -c "select count(*) from $table")" = 0; done
+  echo 'BOOTSTRAP_VERIFY_OK NEEDS_EXTERNAL_VALIDATION' >&3
+  return
+fi
+for unit in receipt-collector-sync.timer receipt-collector-pg-backup.timer buhguy-monitor.timer; do systemctl is-active --quiet "$unit"; done
 curl -fsS --max-time 10 "https://$domain/healthz" | grep -Eq '"status" *: *"ok"'
 test "$(sql -c "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind='r' and has_table_privilege('chatgpt_reader',c.oid,'SELECT,INSERT,DELETE,UPDATE')")" = 0
 test "$(systemctl show receipt-collector-sync -p Result --value)" = success
