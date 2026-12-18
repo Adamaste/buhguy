@@ -15,6 +15,7 @@ bank=finance-bank-ingestion.service
 sync=receipt-collector-sync
 backup=receipt-collector-pg-backup
 state=/var/lib/buhguy-recovery
+source "$work/deploy-state.sh"
 sql(){ runuser -u postgres -- psql -XAtq -v ON_ERROR_STOP=1 -d "$db" "$@"; }
 health(){
   for i in {1..20}; do
@@ -30,14 +31,22 @@ space(){
 space
 if [[ $operation == collect || $operation == acknowledge ]]; then
   cd /var/backups/receipt-collector/postgres
-  if [[ ! -e .lock && $operation == collect ]]; then echo EMPTY >&3; exit 0; fi
+  if [[ ! -e .lock && $operation == collect ]]; then
+    if compgen -G 'finance-*.dump' >/dev/null; then exit 1; fi
+    echo EMPTY >&3
+    exit 0
+  fi
   exec 8<.lock
   flock -n 8
   if [[ $operation == collect ]]; then
     shopt -s nullglob
     for dump in finance-*.dump; do
       [[ $dump =~ ^finance-[0-9]{8}T[0-9]{6}Z\.dump$ && -f $dump && ! -L $dump ]]
-      if [[ ! -f $dump.offhost ]]; then
+      if [[ -f $dump.offhost ]]; then
+        test ! -L "$dump.offhost"
+        test "$(sha256sum "$dump")" = "$(cat "$dump.offhost")"
+      else
+        test ! -L "$dump.sha256"
         test "$(sha256sum "$dump")" = "$(cat "$dump.sha256")"
         tar cf - "$dump" "$dump.sha256" >&3
         exit 0
@@ -46,6 +55,8 @@ if [[ $operation == collect || $operation == acknowledge ]]; then
     echo EMPTY >&3
   else
     [[ $name =~ ^finance-[0-9]{8}T[0-9]{6}Z\.dump$ ]]
+    [[ -f $name && ! -L $name && -f $name.sha256 && ! -L $name.sha256 ]]
+    test "$(cat "$name.sha256")" = "$checksum  $name"
     test "$(sha256sum "$name")" = "$checksum  $name"
     runuser -u postgres -- bash -c 'set -C; sha256sum "$1" > "$1.offhost"' _ "$name"
     echo VERIFY_OK >&3
@@ -53,13 +64,28 @@ if [[ $operation == collect || $operation == acknowledge ]]; then
   exit 0
 fi
 if [[ $operation = capture ]]; then
+  if [[ -f $state/bootstrap-complete && ! -e $state/complete ]]; then
+    deploy_phase
+    test "$verify_phase" = bootstrap
+    test -s /etc/finance-receipt-collector/clean-start.env
+    touch "$work/bootstrap"
+  fi
   chmod 711 "$work"
   chmod 644 "$work"/{tables,runtime.sql,export.sh,roles.sql}
   source "$work/capture.sh"
   exit 0
 fi
 if [[ $operation = verify ]]; then
-  source "$work/verify.sh"
+  deploy_phase
+  test ! -e "$state/updating"
+  test -f "$state/started-$sha"
+  verify_phase=operational
+  verify_live() {
+    export -f sql health space
+    export root sha db domain devices minfree minreceipts minitems verify_phase operation state
+    bash "$work/verify.sh"
+  }
+  promote
   exit 0
 fi
 test "$root" = /opt/accountant/releases
@@ -73,7 +99,10 @@ if [[ $operation = rebuild ]]; then
     printf '%s %s\n' "$sha" "$snapshot" > "$state/approved"
   fi
   test "$(cat "$state/approved")" = "$sha $snapshot"
-  if [[ -e $state/complete ]]; then
+  test ! -e "$state/updating"
+  if [[ -e $state/bootstrap-complete || -e $state/complete ]]; then
+    deploy_phase
+    test "$verify_phase" = bootstrap
     source "$work/verify.sh"
     exit 0
   fi
@@ -121,18 +150,25 @@ if [[ $operation = rebuild ]]; then
     umask 077
   fi
 elif [[ $operation = deploy ]]; then
-  test -f "$state/complete"
+  if ! deploy_phase; then
+    echo E_NOT_READY >&2
+    exit 1
+  fi
   test -L "$root/current"
   test -s /etc/finance-receipt-collector/clean-start.env
+  if [[ $verify_phase == bootstrap ]]; then
+    for unit in "$sync.timer" "$sync.service" "$backup.timer" "$backup.service"; do
+      [[ $(systemctl show -p ActiveState --value "$unit") =~ ^(inactive|failed)$ ]]
+    done
+  fi
 else exit 1; fi
 cd "$work"
 old=$(readlink "$root/current" || true)
+if [[ $operation == deploy ]]; then
+  check_update || { echo E_UPDATE_CHECKPOINT >&2; exit 1; }
+fi
 if [[ $old == "$sha" ]]; then
-  node "$root/current/deploy/runtime-release.mjs" verify --release-dir "$root/$sha" --sha "$sha" --manifest-sha256 "$(sha256sum "$root/current/release-manifest.json"|cut -d' ' -f1)"
-  if [[ $operation == deploy && ! -e $state/updating ]]; then
-    source "$work/verify.sh"
-    exit 0
-  fi
+  test "$(sha256sum "$root/current/release-manifest.json"|cut -d' ' -f1)" = "$manifest"
 else
   bash select.sh "$root" "$sha" "$manifest" publish "$work/release.tgz"
 fi
@@ -146,17 +182,27 @@ case "$pending" in
   027_bank_only_purchase_runtime_privileges.sql) runner=migrate-prod-bank-only-027.mjs;;
   *) echo E_MIGRATION >&2; exit 1;;
 esac
-if [[ $operation = deploy && $old != "$sha" ]]; then
-  if [[ ! -f $state/updating ]]; then echo "$old $sha" > "$state/updating"; fi
-  test "$(cat "$state/updating")" = "$old $sha"
+if [[ $operation = deploy && $old == "$sha" && ! -e $state/updating ]]; then
+  test -z "$pending"
+  source "$work/verify.sh"
+  exit 0
+fi
+if [[ $operation = deploy ]]; then
+  if [[ ! -f $state/updating ]]; then
+    printf '%s %s\n' "$old" "$sha" > "$state/updating.tmp"
+    mv "$state/updating.tmp" "$state/updating"
+  fi
   systemctl stop "$sync.timer" "$backup.timer"
   for i in {1..60}; do
     if ! systemctl is-active --quiet "$sync.service" "$backup.service"; then break; fi
     sleep 5
   done
+  for unit in "$sync.service" "$backup.service"; do
+    [[ $(systemctl show -p ActiveState --value "$unit") =~ ^(inactive|failed)$ ]]
+  done
   systemctl stop "$bank"
 fi
-if [[ $old != "$sha" || ! -f $state/started-$sha ]]; then
+if [[ $operation == deploy || $old != "$sha" || ! -f $state/started-$sha ]]; then
   for unit in "$sync.service" "$backup.service" "$bank"; do
     [[ $(systemctl show -p ActiveState --value "$unit") =~ ^(inactive|failed)$ ]]
   done
@@ -167,19 +213,24 @@ if [[ $old != "$sha" || ! -f $state/started-$sha ]]; then
     runuser -u postgres -- env PGHOST=/var/run/postgresql PGDATABASE="$db" node "$root/$sha/scripts/$runner"
   fi
   sql -c 'select filename from schema_migrations order by filename' | cmp -s - expected
-  if [[ $old != "$sha" ]]; then bash select.sh "$root" "$sha" "$manifest" activate; fi
+  if [[ $old != "$sha" ]]; then
+    bash select.sh "$root" "$sha" "$manifest" activate
+  else
+    node "$root/current/deploy/runtime-release.mjs" verify --release-dir "$root/$sha" --sha "$sha" --manifest-sha256 "$manifest"
+  fi
   if [[ $operation = rebuild && ! -e $state/boundary ]]; then
     test ! -f /etc/finance-receipt-collector/clean-start.env
     bash clean-start.sh
     touch "$state/boundary"
   fi
-  systemctl enable --now "$bank"
-  if ! health; then
+  if ! systemctl enable --now "$bank" || ! health; then
     systemctl stop "$bank"
-    if [[ $operation = deploy && ! -e $state/migrated-$sha && $old != "$sha" && -n "$old" ]]; then
-      bash select.sh "$root" "$old" "$(sha256sum "$root/$old/release-manifest.json" | cut -d' ' -f1)" rollback
+    if can_rollback; then
+      bash select.sh "$root" "$previous" "$(sha256sum "$root/$previous/release-manifest.json" | cut -d' ' -f1)" rollback
       systemctl start "$bank"
-      health && systemctl start "$sync.timer" "$backup.timer"
+      health
+      if [[ $verify_phase = operational ]]; then systemctl start "$sync.timer" "$backup.timer"; fi
+      mv "$state/updating" "$state/rolled-back-$sha"
     fi
     echo E_HEALTH >&2
     exit 1
@@ -187,20 +238,18 @@ if [[ $old != "$sha" || ! -f $state/started-$sha ]]; then
   touch "$state/started-$sha"
 fi
 health
+if [[ $operation = deploy && ${verify_phase:-operational} = bootstrap ]]; then
+  source "$work/verify.sh"
+  finish_update
+  exit 0
+fi
 if [[ $operation = rebuild ]]; then
   verify_phase=bootstrap
   source "$work/verify.sh"
   touch "$state/bootstrap-complete"
   exit 0
 fi
-if [[ $operation = rebuild && ! -e $state/sync ]]; then
-  systemctl start "$sync.service"
-  touch "$state/sync"
-fi
-if [[ $operation = rebuild && ! -e $state/first-backup ]]; then
-  systemctl start "$backup.service"
-  touch "$state/first-backup"
-fi
+test "$verify_phase" = operational
 umask 022
 install -d /etc/systemd/system/buhguy-monitor.service.d
 printf '[Service]\nEnvironment=MAINTENANCE=\n' >/etc/systemd/system/buhguy-monitor.service.d/live.conf
@@ -208,5 +257,4 @@ systemctl daemon-reload
 systemctl enable --now "$sync.timer" "$backup.timer" buhguy-monitor.timer
 systemctl start buhguy-monitor.service
 source "$work/verify.sh"
-touch "$state/complete"
-if [[ -f $state/updating ]]; then mv "$state/updating" "$state/verified-$sha"; fi
+finish_update

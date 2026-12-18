@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 test "$(readlink "$root/current")" = "$sha"
-node "$root/current/deploy/runtime-release.mjs" verify --release-dir "$root/$sha" --sha "$sha" --manifest-sha256 "$(sha256sum "$root/current/release-manifest.json"|cut -d' ' -f1)"
+node "$root/current/deploy/runtime-release.mjs" verify --release-dir "$root/$sha" --sha "$sha" --manifest-sha256 "${manifest:-$(sha256sum "$root/current/release-manifest.json"|cut -d' ' -f1)}"
 pg_isready -q
 for unit in postgresql@18-main finance-bank-ingestion caddy; do systemctl is-active --quiet "$unit"; done
 health
@@ -13,8 +13,15 @@ test -n "$(find /var/lib/finance-receipt-collector -name session.json -type f -s
 caddy validate --config /etc/caddy/Caddyfile >/dev/null
 for unit in receipt-collector-sync.service receipt-collector-pg-backup.service buhguy-monitor.service; do test "$(systemctl show "$unit" -p LoadState --value)" = loaded; done
 space
+start=$(sed -n 's/^BANK_EVENT_START_AT=//p' /etc/finance-receipt-collector/clean-start.env)
+[[ $start =~ ^[0-9TZ:.-]+$ ]]
+test "$(sql -c "select count(*) from bank_event_observations where event_time is null or event_time < '$start'::timestamptz")" = 0
+test "$(sql -c "select count(*) from ledger_entries where event_at < '$start'::timestamptz")" = 0
 if [[ ${verify_phase:-operational} = bootstrap ]]; then
-  for table in bank_event_observations bank_transactions ledger_entries; do test "$(sql -c "select count(*) from $table")" = 0; done
+  # Only the first installation must be empty. A later DEPLOY preserves new rows.
+  if [[ $operation == rebuild && ! -f $state/bootstrap-complete ]]; then
+    for table in bank_event_observations bank_transactions ledger_entries; do test "$(sql -c "select count(*) from $table")" = 0; done
+  fi
   echo 'BOOTSTRAP_VERIFY_OK NEEDS_EXTERNAL_VALIDATION' >&3
   return
 fi
@@ -27,11 +34,18 @@ test "$(sql -c "select count(*) from bank_device_credentials c join bank_sources
 test "$(sql -c "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='chatgpt_accounting' and c.relkind='v' and has_table_privilege('chatgpt_reader',c.oid,'SELECT') and not has_table_privilege('chatgpt_reader',c.oid,'INSERT,DELETE,UPDATE')")" = 30
 test "$(sql -c "select count(*) from receipts")" -ge "$minreceipts"
 test "$(sql -c "select count(*) from receipt_items")" -ge "$minitems"
-start=$(sed -n 's/^BANK_EVENT_START_AT=//p' /etc/finance-receipt-collector/clean-start.env)
-[[ $start =~ ^[0-9TZ:.-]+$ ]]
-test "$(sql -c "select count(*) from bank_event_observations where event_time is null or event_time < '$start'::timestamptz")" = 0
-test "$(sql -c "select count(*) from ledger_entries where event_at < '$start'::timestamptz")" = 0
 test -n "$(find /run/buhguy-backup/verified -mmin -1560 -print)"
+(
+  cd /var/backups/receipt-collector/postgres
+  shopt -s nullglob
+  dumps=(finance-*.dump)
+  (( ${#dumps[@]} > 0 ))
+  latest=${dumps[-1]}
+  [[ $latest =~ ^finance-[0-9]{8}T[0-9]{6}Z\.dump$ && -f $latest && ! -L $latest ]]
+  test -n "$(find "$latest" -type f -mmin -1560 -print)"
+  [[ -f $latest.offhost && ! -L $latest.offhost ]]
+  test "$(sha256sum "$latest")" = "$(cat "$latest.offhost")"
+)
 test -n "$(find /var/lib/buhguy-monitor/state.json -mmin -10 -print)"
 python3 -c 'import json; d=json.load(open("/var/lib/buhguy-monitor/state.json")); assert not d["alerts"] and all(d["status"][n] in ("OK","RUNNING") for n in ("postgres","fns","bank","backup"))'
 echo VERIFY_OK >&3

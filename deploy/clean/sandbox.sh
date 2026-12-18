@@ -18,6 +18,7 @@ test "$(find state -name session.json -size +0c|wc -l)" -gt 0
 initdb -D new -A trust --locale=C.UTF-8 >/dev/null
 pg_ctl -D new -l $PGHOST/pg.log -o "-c listen_addresses='' -k $PGHOST" -w start >/dev/null
 createdb "$PGDATABASE"
+test "$(psql -XAtq -c 'show server_version_num')" = "${EXPECTED_PG:-$(cat db/version)}"
 bash /kit/load.sh "$PGHOST/db"
 pg_dump -Fc -O -x "$PGDATABASE" > round.dump
 createdb second

@@ -59,8 +59,12 @@ def cipher(create=False):
             f.write(win32crypt.CryptProtectData(Fernet.generate_key(),None,None,None,None,1))
     require(p.is_file(),'DPAPI key missing')
     return Fernet(win32crypt.CryptUnprotectData(p.read_bytes(),None,None,None,1)[1])
-def sandbox(script, data=None, cold=False, clean_only=False):
-    cmd=['docker','run','--rm','-i','--network','none','--read-only','--log-driver','none',
+def sandbox(script, data=None, cold=False, clean_only=False, version=None):
+    if version is None:
+        version = configured_version()
+    image = restore_image(version)
+    cmd=['docker','run','--rm','--pull=never','-i','--network','none','--read-only','--log-driver','none',
+         '-e',f'EXPECTED_PG={version}',
          '--ulimit','core=0','--user','postgres','--tmpfs','/sandbox:rw,mode=0700,uid=999,gid=999,size=2500m',
          '--tmpfs','/tmp:rw,size=32m','--mount',f'type=bind,src={kit},dst=/kit,readonly',
          '--mount',f'type=bind,src={reader},dst=/reader.sql,readonly']
@@ -68,7 +72,7 @@ def sandbox(script, data=None, cold=False, clean_only=False):
         cmd+=['--mount',f"type=bind,src={Path(c['cold'])/'cluster.tar.gz'},dst=/source/cluster.tar.gz,readonly"]
     if clean_only:
         cmd += ['-e', 'CLEAN_ONLY=1']
-    return run(cmd+['--entrypoint','bash',c['pg'],'/kit/'+script],script,data)
+    return run(cmd+['--entrypoint','bash',image,'/kit/'+script],script,data)
 def archive(parts):
     b=io.BytesIO()
     with tarfile.open(fileobj=b,mode='w') as t:
@@ -110,10 +114,12 @@ def filtered(sources):
     return b.getvalue()
 def git(*args):
     return run(['git',*args],'git').decode().strip()
-def package(db,state,source):
+def package(db,state,source,*,bootstrap=False):
     parts=unpack(db,['pre.sql','post.sql','data.sql','roles.sql','grants.sql','counts','version','rows'])
     counts=list(map(int,parts['counts'].split(b'|')))
-    require(counts[0]==counts[1]>=c['minimumReceipts'] and counts[2]>=c['minimumItems'] and counts[3]==c['devices'],'counts')
+    empty_bootstrap = bootstrap and counts[:3]==[0,0,0]
+    require(len(counts)==4 and counts[3]==c['devices'] and (empty_bootstrap or
+            (counts[0]==counts[1]>=c['minimumReceipts'] and counts[2]>=c['minimumItems'])),'counts')
     require(all(parts.values()),'empty database component')
     payload={'database.tgz':db,'state.tgz':state}
     meta=dict(format=1,created=datetime.datetime.now(datetime.timezone.utc).isoformat(),source=source,
@@ -135,10 +141,16 @@ def validate(raw):
     parts=unpack(raw,['database.tgz','state.tgz','manifest.json','SHA256SUMS'])
     meta=json.loads(parts['manifest.json'])
     require(meta['format']==1 and meta['hashes']=={k:digest(parts[k]) for k in ('database.tgz','state.tgz')},'manifest')
+    expected = ''.join(digest(parts[n])+'  '+n+'\n' for n in ('database.tgz','state.tgz','manifest.json'))
+    require(parts['SHA256SUMS']==expected.encode(),'manifest checksums')
+    db = unpack(parts['database.tgz'],['pre.sql','post.sql','data.sql','roles.sql','grants.sql','counts','version','rows'])
+    require(type(meta['postgres']) is int and db['version'].strip()==str(meta['postgres']).encode(),'source version')
+    require(meta['counts']==list(map(int, db['counts'].split(b'|'))),'source counts')
     return meta
 def backup(cold):
     storage()
     key=cipher(True)
+    bootstrap=False
     if cold:
         p=Path(c['cold'])/'cluster.tar.gz'
         require(digest(p.read_bytes())==c['coldSha'],'cold checksum')
@@ -147,11 +159,15 @@ def backup(cold):
             state=filtered([(a,''),(b,'home/fnslogin/')])
         source='cold:'+c['coldSha']
     else:
-        files=unpack(remote('capture'),['database.tgz','state.tgz'])
+        capture=remote('capture')
+        with tarfile.open(fileobj=io.BytesIO(capture)) as t:
+            bootstrap='bootstrap' in t.getnames()
+        files=unpack(capture,['database.tgz','state.tgz']+(['bootstrap'] if bootstrap else []))
+        require(not bootstrap or files['bootstrap']==b'', 'invalid capture phase')
         db=files['database.tgz']
         state=filtered([(io.BytesIO(files['state.tgz']),'')])
         source='live:'+c['host']
-    token=key.encrypt(package(db,state,source))
+    token=key.encrypt(package(db,state,source,bootstrap=bootstrap))
     name=datetime.datetime.now(datetime.timezone.utc).strftime('clean-%Y%m%dT%H%M%SZ')+'-'+secrets.token_hex(4)
     partial=vault/(name+'.pending')
     with partial.open('xb') as f:
@@ -163,7 +179,53 @@ def backup(cold):
     target=partial.with_suffix('.bg')
     require(not target.exists(),'collision')
     partial.rename(target)
-    print('BACKUP PASS',target.name,digest(token))
+    print('MINIMAL RESTORE PASS',target.name,digest(token))
+    return target
+
+# Verified Docker Official Image indexes. A tag is NOT an identity.
+PG_INDEX = {
+    180006: '3a4264520e121176619f54ff867d12774bc81e95e7b84db58d63bccdb6144b81',
+    180007: '768da55bc59463b98ff61568830df30af8bd092a37cd58b96de65ce3ceb8b2a1',
+}
+
+def configured_version():
+    require(c['pg'] in ('postgres:18.6','postgres:18.7'), 'unsupported cold PostgreSQL image')
+    return 180000 + int(c['pg'].split('.')[-1])
+
+def restore_image(version):
+    require(type(version) is int and version in PG_INDEX, 'unsupported PostgreSQL version')
+    ref = 'postgres@sha256:' + PG_INDEX[version]
+    canonical = 'docker.io/library/' + ref
+    result = run(['docker','image','inspect','--format','{{json .RepoDigests}}',canonical],
+                 f'missing approved PostgreSQL 18.{version-180000} image')
+    digests = json.loads(result)
+    require(isinstance(digests,list) and any(n in (ref,canonical) for n in digests),'untrusted PostgreSQL image')
+    return canonical
+
+def dump_version(data):
+    # PG custom 1.16-0, 4-byte ints, 8-byte offsets, format CUSTOM.
+    # Skip compression and seven timestamp ints. Never search dump contents
+    # for free-form version strings. pg_restore independently reads the TOC.
+    require(data[:11]==b'PGDMP\x01\x10\x00\x04\x08\x01','unsupported pg_dump header')
+    header = io.BytesIO(data[:1024])
+    header.seek(12 + 7*5)
+    def field():
+        length = header.read(5)
+        require(len(length)==5 and length[0]==0,'invalid pg_dump length')
+        size = int.from_bytes(length[1:], 'little')
+        require(0 < size <= 200,'invalid pg_dump field')
+        value = header.read(size)
+        require(len(value)==size,'truncated pg_dump header')
+        return value
+    require(field()==b'finance_receipt_collector','unexpected database')
+    versions = []
+    for _ in range(2):
+        match = re.fullmatch(rb'18\.([67])(?: \([ -~]+\))?',field())
+        require(match, 'unsupported server or pg_dump version')
+        versions.append(180000+int(match[1]))
+    require(versions[0]==versions[1], 'server and pg_dump mismatch')
+    return versions[0]
+
 def verify_copy(p,portable=False):
     if portable:
         from portable import prompt,unlock
@@ -171,7 +233,7 @@ def verify_copy(p,portable=False):
     else:
         raw=cipher().decrypt(p.read_bytes())
     meta=validate(raw)
-    require(b'ROUNDTRIP_OK' in sandbox('sandbox.sh',raw),'roundtrip')
+    require(sandbox('sandbox.sh',raw,version=meta['postgres']).splitlines()[-1:]==[b'ROUNDTRIP_OK'],'roundtrip')
     print('RESTORE and rotation PASS',meta['counts'],meta['postgres'])
     return raw
 
@@ -201,6 +263,7 @@ def remote(operation, sha='', release=None, raw=None, machine='', name='', check
            'reader.sql':reader.read_bytes().replace(b'\r\n',b'\n'),
            'roots':('\n'.join(p.rstrip('/') for p in c['roots'])+'\n').encode()}
     scripts=('backup.sh','buhguy-monitor.service','buhguy-monitor.timer','capture.sh','check.py','clean-start.sh','export.sh','finance-bank-ingestion.service','host.sh','install.sh','load.sh','receipt-collector-pg-backup.service.d.conf','receipt-collector-sync.service.d.conf','restore-state.sh','roles.sql','runtime.sql','select.sh','verify.sh')
+    scripts+=('deploy-state.sh',)
     units=('receipt-collector-sync.service','receipt-collector-sync.timer','receipt-collector-pg-backup.service','receipt-collector-pg-backup.timer')
     for p in [*(kit/n for n in scripts),*(kit.parent/'systemd'/n for n in units)]:
         require(p.is_file() and not p.is_symlink(),"missing recovery component")
@@ -222,11 +285,10 @@ bash host.sh"""
     result=run(['ssh','-T','-oBatchMode=yes','-oStrictHostKeyChecking=yes','-oConnectTimeout=12',
                 '-oClearAllForwardings=yes',c['host'],'bash -c '+shlex.quote(bootstrap)],
                operation,archive(files),timeout=3600)
-    if operation == 'rebuild':
-        require(result.rstrip().endswith(b'BOOTSTRAP_VERIFY_OK NEEDS_EXTERNAL_VALIDATION'),'bootstrap verification')
+    if operation in ('rebuild','deploy') and result.strip()==b'BOOTSTRAP_VERIFY_OK NEEDS_EXTERNAL_VALIDATION':
         print('PASS bootstrap; NEEDS_EXTERNAL_VALIDATION')
     elif operation not in ('capture','collect'):
-        require(result.rstrip().endswith(b'VERIFY_OK'),'remote verification')
+        require(operation!='rebuild' and result.strip()==b'VERIFY_OK','remote verification')
         print('PASS server',operation)
     return result
 
@@ -249,8 +311,11 @@ def collect():
                 f.flush()
                 os.fsync(f.fileno())
         dump=key.decrypt(p.read_bytes())
-        require(digest(dump)==h and b'FULL_OK' in sandbox('full.sh',dump),'full restore')
+        require(digest(dump)==h,'full encrypted checksum')
+        version=dump_version(dump)
+        require(sandbox('full.sh',dump,version=version).strip()==b'FULL_OK','full restore')
         remote('acknowledge',name=name,checksum=h)
+        print('FULL RESTORE and offsite acknowledgement PASS',version,h)
     raise RuntimeError('offsite backlog')
 
 def negatives(p):
@@ -283,8 +348,10 @@ def main():
     for tool in ('git','docker','ssh'):
         require(shutil.which(tool),tool+' missing')
     run(['docker','info','--format','{{.ServerVersion}}'],'docker engine')
-    for image in (c['pg'],c['node']):
-        run(['docker','image','inspect',image],'local image '+image)
+    if a.cold:
+        restore_image(configured_version())
+    if a.sandbox or a.action in ('DEPLOY','REBUILD'):
+        run(['docker','image','inspect',c['node']],'local Node image')
     require(c['domain']!='example.invalid' and re.fullmatch('[a-z0-9.-]+',c['domain']),'configure domain')
     require(re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9.-]+', c['host']),'invalid alias')
     require(c['db']=='finance_receipt_collector' and c['devices']==2 and c['repo']=='Adamaste/buhguy' and c['branch']=='master','unsupported configuration')
@@ -317,6 +384,7 @@ def main():
             return
         backup(a.cold)
         if not a.cold: collect()
+        print('BACKUP PASS')
         return
     require(not a.cold and a.archive and re.fullmatch(r'clean-\d{8}T\d{6}Z-[a-f0-9]{8}\.bg',a.archive),'specify verified --archive basename')
     p=vault/a.archive
@@ -329,8 +397,8 @@ def main():
     if a.dry_run:
         if a.portable:
             from portable import unlock,prompt
-            validate(unlock(p.read_bytes(),prompt()))
-        else: validate(cipher().decrypt(p.read_bytes()))
+            restore_image(validate(unlock(p.read_bytes(),prompt()))['postgres'])
+        else: restore_image(validate(cipher().decrypt(p.read_bytes()))['postgres'])
         print('PASS preflight only: local dependencies, encrypted manifest. No remote action.')
         return
     raw=verify_copy(p,a.portable)
@@ -366,7 +434,8 @@ def main():
     print('NEEDS_USER_ACTION phone and BlazeSQL client connectivity')
 def integration(raw,release,sha):
     # No host volumes with data, no network and no build context containing secrets.
-    spec=b'FROM '+c['node'].encode()+b' AS node\nFROM '+c['pg'].encode()+b'\nCOPY --from=node /usr/local/bin/node /usr/local/bin/node\n'
+    pg=restore_image(validate(raw)['postgres'])
+    spec=b'FROM '+c['node'].encode()+b' AS node\nFROM '+pg.encode()+b'\nCOPY --from=node /usr/local/bin/node /usr/local/bin/node\n'
     tag='buhguy-trial:'+digest(spec)[:12]
     run(['docker','build','--network=none','-q','-t',tag,'-'],'offline image',spec)
     data=unpack(for_rebuild(raw),['database.tgz','state.tgz','SHA256SUMS'])

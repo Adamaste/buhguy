@@ -19,4 +19,6 @@ runuser -u postgres -- env KIT="$work" PGDATABASE="$db" bash "$work/export.sh" "
 tar --exclude='*/Cache' --exclude='*/Code Cache' --exclude='*/GPUCache' --exclude='*/optimization_guide_model_store' --exclude='*.bak*' --exclude='*.log' -czf "$work/state.tgz" -- "${paths[@]}"
 after=$(stable)
 test "$before" = "$after"
-tar -C "$work" -cf - database.tgz state.tgz >&3
+parts=(database.tgz state.tgz)
+if [[ -f $work/bootstrap ]]; then parts+=(bootstrap); fi
+tar -C "$work" -cf - "${parts[@]}" >&3
