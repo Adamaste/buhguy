@@ -23,7 +23,8 @@ def run(cmd, label, data=None, timeout=600):
         markers = [s for s in ('role-policy','source-start-failed','schema','data','indexes',
                    'RESTORE_OK','ROUNDTRIP_OK','CHECKPOINT','FAILED_STAGE','E_NO_SPACE',
                    'E_NOT_CLEAN','E_MIGRATION','E_UNTRUSTED','E_WRITER','E_SERVICE',
-                   'E_RELEASE','E_HEALTH','E_CONFIG','E_SYNC','E_ARCHIVE','E_COUNT')
+                   'E_RELEASE','E_HEALTH','E_CONFIG','E_SYNC','E_ARCHIVE','E_COUNT',
+                   'E_RUNTIME_DB','E_NOT_READY','E_UPDATE_CHECKPOINT')
                    if s.encode() in r.stderr.splitlines()+r.stdout.splitlines()]
         markers.extend(re.findall(r'\b(?:EACCES|ENOENT|MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND|SchemaMigrationRequiredError|ECONNREFUSED|ERR_ASSERTION)\b',r.stderr.decode(errors='ignore')))
         markers.extend(re.findall(r'ERROR: +[0-9A-Z]{5}\b',r.stderr.decode(errors='ignore')))

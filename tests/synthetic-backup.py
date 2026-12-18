@@ -27,7 +27,9 @@ def generate():
     pub = private.public_key().public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH)
     files = {
       'etc/caddy/Caddyfile': b'localhost {\n tls internal\n reverse_proxy 127.0.0.1:8787\n}\n',
-      'etc/finance-receipt-collector/receipt-collector.env': b'PGHOST=/var/run/postgresql\nPGDATABASE=finance_receipt_collector\nPGUSER=receipt_collector\n',
+      # The Linux and SQL usernames differ. Use the existing synthetic role
+      # over loopback SCRAM, never weaken peer authentication in pg_hba.conf.
+      'etc/finance-receipt-collector/receipt-collector.env': b'PGHOST=127.0.0.1\nPGDATABASE=finance_receipt_collector\nPGUSER=receipt_collector\nPGPASSWORD=synthetic-only-receipt\n',
       'etc/finance-receipt-collector/fns-sources.json': b'[]',
       'etc/finance-receipt-collector/matched-purchase-auto-v2.env': b'# synthetic\n',
       'etc/finance-receipt-collector/bank-only-purchase.env': b'# synthetic\n',

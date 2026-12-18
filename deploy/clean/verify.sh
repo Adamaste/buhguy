@@ -5,6 +5,35 @@ node "$root/current/deploy/runtime-release.mjs" verify --release-dir "$root/$sha
 pg_isready -q
 for unit in postgresql@18-main finance-bank-ingestion caddy; do systemctl is-active --quiet "$unit"; done
 health
+# /healthz is a liveness probe. Exercise the runtime role with the same
+# systemd environment files as the ingestion service, never sourcing them.
+envfiles=()
+for envfile in receipt-collector matched-purchase-auto-v2 bank-only-purchase clean-start; do
+  envfiles+=(-p "EnvironmentFile=/etc/finance-receipt-collector/$envfile.env")
+done
+systemd-run --quiet --wait --pipe --collect --uid=receiptcollector \
+  -p NoNewPrivileges=yes -p ProtectHome=yes -p ProtectSystem=strict \
+  -p RuntimeMaxSec=90 -p LimitCORE=0 -p IPAddressDeny=any -p IPAddressAllow=localhost \
+  -p WorkingDirectory="$root/$sha" "${envfiles[@]}" \
+  /usr/bin/node --input-type=module - "$devices" "$db" <<'JS' || { echo E_RUNTIME_DB >&2; exit 1; }
+import {createPool,assertSchemaCurrent} from './src/database.js'
+const pool=createPool({max:1,connectionTimeoutMillis:10000})
+try {
+  const client=await pool.connect()
+  try {
+    await client.query('BEGIN READ ONLY')
+    await client.query("SET LOCAL statement_timeout='10s'")
+    await assertSchemaCurrent(client)
+    const {rows:[row]}=await client.query(`
+      SELECT current_user AS role,current_database() AS db,count(*)::int AS devices
+      FROM bank_device_credentials c JOIN bank_sources s ON s.id=c.bank_source_id
+      WHERE c.enabled AND s.enabled AND c.revoked_at IS NULL`)
+    if (row.role!=='receipt_collector' || row.db!==process.argv[3] ||
+        row.devices!==Number(process.argv[2])) process.exitCode=1
+    await client.query('ROLLBACK')
+  } finally { client.release() }
+} catch { process.exitCode=1 } finally { await pool.end() }
+JS
 test "$(sql -c "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind='r' and has_table_privilege('chatgpt_reader',c.oid,'SELECT,INSERT,DELETE,UPDATE')")" = 0
 test "$(sql -c "select count(*) from bank_device_credentials c join bank_sources s on s.id=c.bank_source_id where c.enabled and s.enabled and c.revoked_at is null and c.secret_hash ~ '^[0-9a-f]{64}$'")" = "$devices"
 test "$(sql -c "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='chatgpt_accounting' and c.relkind='v' and has_table_privilege('chatgpt_reader',c.oid,'SELECT') and not has_table_privilege('chatgpt_reader',c.oid,'INSERT,DELETE,UPDATE')")" = 30
