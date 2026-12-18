@@ -11,6 +11,9 @@ test "$(sql -c 'show server_version_num')" -lt 190000
 (
   echo "CREATE ROLE receipt_collector; CREATE ROLE chatgpt_reader; ALTER SCHEMA public RENAME TO unused_public;"
   cat roles.sql pre.sql data.sql post.sql grants.sql
+  # assertSchemaCurrent reads only the names. The ingestion-only grant set
+  # may not contain the CLI's read privilege. Never grant migration writes.
+  echo 'GRANT SELECT (filename) ON public.schema_migrations TO receipt_collector;'
   echo "ALTER ROLE chatgpt_reader SET default_transaction_read_only=on; REVOKE ALL ON SCHEMA public FROM PUBLIC; GRANT USAGE ON SCHEMA public TO receipt_collector;"
   cat "${READER:-/reader.sql}"
   echo "SELECT format('SELECT setval(%L,coalesce(max(%I),1),count(*)>0) FROM public.%I;',pg_get_serial_sequence('public.'||table_name,column_name),column_name,table_name) from information_schema.columns where table_schema='public' and pg_get_serial_sequence('public.'||table_name,column_name) is not null"
@@ -36,5 +39,6 @@ test "$(sql -c 'select count(*) from pg_index where not indisvalid')" = 0
 test "$(sql -c "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='chatgpt_accounting' and c.relkind='v' and has_table_privilege('chatgpt_reader',c.oid,'SELECT') and not has_table_privilege('chatgpt_reader',c.oid,'INSERT,DELETE,UPDATE')")" = 30
 test "$(sql -c "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind='r' and has_table_privilege('chatgpt_reader',c.oid,'SELECT,INSERT,DELETE,UPDATE')")" = 0
 sql -c 'SET ROLE chatgpt_reader; SELECT count(*) FROM chatgpt_accounting.receipts;' >/dev/null
+sql -c 'SET ROLE receipt_collector; SELECT filename FROM public.schema_migrations;' >/dev/null
 test "$(sql -c "SET ROLE receipt_collector; SELECT has_table_privilege('bank_event_observations','INSERT'),has_table_privilege('bank_transactions','INSERT'),has_column_privilege('bank_device_credentials','last_used_at','UPDATE');")" = 't|t|t'
 echo RESTORE_OK
