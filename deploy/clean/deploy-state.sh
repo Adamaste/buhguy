@@ -1,5 +1,21 @@
 #!/bin/bash
 # Called under the maintenance lock. No commands here enable a service.
+prepare_database() {
+  # Never adopt an existing database, even an empty one, on a resumed install.
+  local stamp=$state/created-database identity
+  identity=$(database_identity) || return 1
+  if [[ -e $stamp || -L $stamp ]]; then
+    [[ -f $stamp && ! -L $stamp && $identity =~ ^[0-9]+:[0-9]+$ &&
+       $(cat "$stamp") == "$identity" ]] || return 1
+    return 0
+  fi
+  [[ -z $identity ]] || return 1
+  create_database || return 1
+  identity=$(database_identity) || return 1
+  [[ $identity =~ ^[0-9]+:[0-9]+$ ]] || return 1
+  (set -C; printf '%s\n' "$identity" > "$stamp")
+}
+
 deploy_phase() {
   local marker
   for marker in approved packages access database units boundary bootstrap-complete; do

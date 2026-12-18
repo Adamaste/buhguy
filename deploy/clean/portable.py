@@ -25,7 +25,17 @@ def prompt(confirm=False):
     if confirm and not hmac.compare_digest(secret,getpass.getpass('Confirm offline passphrase: ').encode()):
         raise RuntimeError('confirmation failed')
     return secret
+def request(secret,data):
+    return len(secret).to_bytes(4,'big')+secret+data
+
 if __name__=='__main__':
-    # Isolated test process. Secret only travels over an anonymous pipe.
-    key=sys.stdin.buffer.read(32)
-    sys.stdout.buffer.write(unlock(sys.stdin.buffer.read(),key))
+    # Binary frames only on anonymous pipes. Never dump a backup to a console.
+    if sys.stdin.isatty() or sys.stdout.isatty():
+        sys.exit(2)
+    stream=sys.stdin.buffer
+    header=stream.read(4)
+    size=int.from_bytes(header,'big')
+    if len(header)!=4 or not 20<=size<=65536: sys.exit(2)
+    key=stream.read(size)
+    if len(key)!=size: sys.exit(2)
+    sys.stdout.buffer.write(unlock(stream.read(),key))

@@ -8,7 +8,7 @@ spec=importlib.util.spec_from_file_location('vm_backup',Path(__file__).with_name
 test=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(test)
 ops=test.ops
-from portable import lock
+from portable import lock,request
 
 ops.storage()
 source=max(ops.vault.glob('clean-*.bg'))
@@ -21,7 +21,7 @@ sealed=lock(raw,secret)
 # Only a one-shot synthetic key goes down the pinned SSH stdin.
 script=(ops.kit/'portable.py').read_text(encoding='utf-8')
 cmd=test.vm.ssh+[test.guest(None)+'ulimit -c 0; python3 -IB -c '+shlex.quote(script)]
-recovered=test.original(cmd,'Ubuntu independent portable restore',secret+sealed)
+recovered=test.original(cmd,'Ubuntu independent portable restore',request(secret,sealed))
 ops.require(recovered==raw,'independent decryption failed')
 ops.require(ops.sandbox('sandbox.sh',recovered,version=metadata['postgres']).splitlines()[-1:]==[b'ROUNDTRIP_OK'],'restore')
 print('PORTABLE_PASS Ubuntu without DPAPI, actual restore, ephemeral synthetic key')

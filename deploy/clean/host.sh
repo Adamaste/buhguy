@@ -129,9 +129,12 @@ if [[ $operation = rebuild ]]; then
     chown postgres "$work/db" "$work/db/"*
     chmod 700 "$work/db"
     chmod 644 "$work/reader.sql" "$work/load.sh"
-    if ! runuser -u postgres -- psql -XAtq -d postgres -c "select 1 from pg_database where datname='$db'" | grep -qx 1; then
-      runuser -u postgres -- createdb "$db"
-    fi
+    database_identity() {
+      runuser -u postgres -- psql -XAtq -v ON_ERROR_STOP=1 -d postgres -c \
+        "select system_identifier::text || ':' || d.oid::text from pg_control_system(), pg_database d where datname='$db'"
+    }
+    create_database() { runuser -u postgres -- createdb "$db"; }
+    prepare_database || { echo E_NOT_CLEAN >&2; exit 1; }
     runuser -u postgres -- env CLEAN_ONLY=1 PGDATABASE="$db" READER="$work/reader.sql" bash "$work/load.sh" "$work/db"
     touch "$state/database"
   fi

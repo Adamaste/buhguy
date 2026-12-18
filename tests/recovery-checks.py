@@ -1,7 +1,9 @@
 """Offline tests, no access to configured vault, SSH or the Docker daemon."""
+import io
 import json
 import os
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +14,27 @@ os.environ['BUHGUY_CONFIG'] = str(kit / 'config.json')
 sys.path.insert(0,str(kit))
 import ops
 
+def state(*, extra=None, omit=None, link=False, session=b'{"deviceId":"fake","accessToken":"fake"}'):
+    files=dict.fromkeys(ops.c['required'],b'fixture')
+    directory='/opt/accountant/receipt-collector/.receipt-collector/source'
+    files['etc/finance-receipt-collector/fns-sources.json']=json.dumps(
+        [{'sourceKey':'fixture','sessionDir':directory}]).encode()
+    files[directory[1:]+'/session.json']=session
+    files['var/lib/finance-receipt-collector/session.json']=b'{}'
+    for profile in ops.c['profiles']: files['home/fnslogin/'+profile+'/Local State']=b'{}'
+    buf=io.BytesIO()
+    with tarfile.open(fileobj=buf,mode='w:gz') as t:
+        for name,value in list(files.items())+([(extra,b'fixture')] if extra else []):
+            if name==omit: continue
+            info=tarfile.TarInfo(name)
+            if link and name==extra:
+                info.type=tarfile.SYMTYPE
+                info.linkname='/tmp'
+            else:
+                info.size=len(value)
+            t.addfile(info,io.BytesIO(value))
+    return buf.getvalue()
+
 def header(server=b'18.7', client=b'18.7', db=b'finance_receipt_collector'):
     def field(value):
         return b'\0'+len(value).to_bytes(4,'little')+value
@@ -19,6 +42,27 @@ def header(server=b'18.7', client=b'18.7', db=b'finance_receipt_collector'):
             +field(server)+field(client)+b'only a header')
 
 class Recovery(unittest.TestCase):
+    def test_isolated_portable(self):
+        from portable import lock
+        key=os.urandom(37)
+        data=os.urandom(1024)
+        sealed=lock(data,key)
+        with patch.object(ops,'cipher',side_effect=AssertionError('unexpected DPAPI')):
+            self.assertEqual(ops.isolated_unlock(sealed,key),data)
+            for damaged,password in [(sealed,os.urandom(37)),(sealed[:-32],key)]:
+                with self.assertRaises(RuntimeError): ops.isolated_unlock(damaged,password)
+
+    def test_validate_before_extract(self):
+        ops.validate_state(state())
+        for bad in [state(extra='etc/caddy/../bad'),state(extra='/etc/caddy/new'),
+                    state(extra='etc/caddy/link',link=True),state(extra='etc/caddy/Caddyfile'),
+                    state(extra='root/.ssh/authorized_keys.old2'),state(extra='etc/caddy/Caddyfile/child'),
+                    state(extra='etc/finance-receipt-collector/clean-start.env'),
+                    state(omit='home/fnslogin/profile-1/Local State'),
+                    state(omit='opt/accountant/receipt-collector/.receipt-collector/source/session.json'),
+                    state(session=b'{}')]:
+            with self.assertRaises(RuntimeError): ops.validate_state(bad)
+
     def test_metadata(self):
         for minor in (6,7):
             ver=f'18.{minor} (Debian)'.encode()
@@ -85,7 +129,10 @@ class Recovery(unittest.TestCase):
         with self.assertRaises(RuntimeError): ops.package(empty,b'state','test')
         with self.assertRaises(RuntimeError): ops.package(database(b'0|0|0|1'),b'state','test',bootstrap=True)
         with self.assertRaises(RuntimeError): ops.package(database(b'1|0|0|2'),b'state','test',bootstrap=True)
-        self.assertEqual(ops.validate(ops.package(empty,b'state','test',bootstrap=True))['postgres'],180007)
+        self.assertEqual(ops.validate(ops.package(empty,state(),'test',bootstrap=True))['postgres'],180007)
+        # A freshly checksummed outer archive must not legitimise invalid state.
+        bad=ops.package(empty,state(extra='other/file'),'test',bootstrap=True)
+        with self.assertRaises(RuntimeError): ops.for_rebuild(bad)
 
 if __name__=='__main__':
     unittest.main()

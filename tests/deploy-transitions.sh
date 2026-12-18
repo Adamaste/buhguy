@@ -8,6 +8,20 @@ a=$(printf 'a%.0s' {1..40})
 b=$(printf 'b%.0s' {1..40})
 c=$(printf 'c%.0s' {1..40})
 deny() { if "$@"; then echo "unexpected success: $1" >&2; exit 1; fi; }
+creates=0
+database_identity() { echo "$current_db"; }
+create_database() { creates=$((creates+1)); current_db=42:10; }
+current_db=42:10
+deny prepare_database
+test "$creates" = 0
+current_db=''
+prepare_database
+prepare_database
+test "$creates" = 1
+for current_db in '' 42:11 43:10; do deny prepare_database; done
+database_identity() { return 1; }
+deny prepare_database
+test "$creates" = 1
 deny deploy_phase
 printf '%s %064d\n' "$a" 0 > "$state/approved"
 touch "$state"/{packages,access,units,boundary,bootstrap-complete}

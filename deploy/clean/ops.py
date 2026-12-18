@@ -89,6 +89,53 @@ def unpack(data, expected):
         require(len(members)==len(expected) and all(m.isfile() for m in members)
                 and {m.name for m in members}==set(expected),'archive member list')
         return {m.name:t.extractfile(m).read() for m in members}
+def allowed_state_path(n):
+    path=PurePosixPath(n)
+    if (path.is_absolute() or '..' in path.parts or path.as_posix()!=n or
+            '\\' in n or any(ord(ch)<32 for ch in n)):
+        return False
+    if not any(n.startswith(root) if root.endswith('/') else n==root for root in c['roots']):
+        return False
+    if any(p in c['exclude'] for p in path.parts) or re.search(r'\.bak|\.pre-|\.log(\.\d+)?$|\.dump$|\.old$|\.tmp$',n):
+        return False
+    if n.startswith('etc/finance-receipt-collector/'):
+        return path.parent==PurePosixPath('etc/finance-receipt-collector') and path.name in c['envFiles'] and path.name!='clean-start.env'
+    if n.startswith('etc/ssh/'):
+        return bool(re.fullmatch(r'etc/ssh/(ssh_host_\w+_key(\.pub)?|sshd_config(\.d/[\w.-]+\.conf)?)',n))
+    return not n.endswith('/clean-start.env')
+
+def validate_state(blob):
+    # Validate the inner archive before either GNU tar or a privileged host sees it.
+    names=set()
+    nonempty=set()
+    with tarfile.open(fileobj=io.BytesIO(blob),mode='r:gz') as t:
+        for item in t:
+            n=item.name
+            require(item.type in (tarfile.REGTYPE,tarfile.AREGTYPE) and not item.issparse()
+                    and not item.mode & 0o7000 and allowed_state_path(n) and n not in names,
+                    'unsafe recovery state')
+            names.add(n)
+            if item.size>0: nonempty.add(n)
+        require(not any(str(p) in names for n in names for p in PurePosixPath(n).parents),
+                'conflicting state paths')
+        profiles={'home/fnslogin/'+p+'/Local State' for p in c['profiles']}
+        require(len(profiles)==2 and profiles<=nonempty and set(c['required'])<=nonempty
+                and any(n.startswith('var/lib/finance-receipt-collector/') and n.endswith('/session.json')
+                        for n in nonempty),'incomplete state')
+        sources=json.load(t.extractfile('etc/finance-receipt-collector/fns-sources.json'))
+        require(isinstance(sources,list),'invalid source configuration')
+        for source in sources:
+            if source.get('enabled',True) is False: continue
+            directory=PurePosixPath(source['sessionDir'])
+            require(directory.is_absolute() and '..' not in directory.parts and
+                    directory.is_relative_to('/opt/accountant/receipt-collector/.receipt-collector'),
+                    'session outside writable sync directory')
+            name=str(directory.relative_to('/')/'session.json')
+            require(name in nonempty,'missing active session')
+            session=json.load(t.extractfile(name))
+            require(session.get('deviceId') and (session.get('refreshToken') or session.get('accessToken')),
+                    'incomplete active session')
+
 def filtered(sources):
     b=io.BytesIO()
     names=set()
@@ -99,10 +146,7 @@ def filtered(sources):
                     n=prefix+m.name
                     path=PurePosixPath(n)
                     require(not path.is_absolute() and '..' not in path.parts,'unsafe archive')
-                    if not m.isfile() or n.endswith('/clean-start.env') or not n.startswith(tuple(c['roots'])): continue
-                    if any(p in c['exclude'] for p in path.parts) or re.search(r'\.bak|\.pre-|\.log(\.\d+)?$|\.dump$|\.old$|\.tmp$',n): continue
-                    if n.startswith('etc/finance-receipt-collector/') and path.name not in c['envFiles']: continue
-                    if n.startswith('etc/ssh/') and not re.fullmatch(r'etc/ssh/(ssh_host_\w+_key(\.pub)?|sshd_config(\.d/[\w.-]+\.conf)?)',n): continue
+                    if not m.isfile() or not allowed_state_path(n): continue
                     require(n not in names,'duplicate file')
                     names.add(n)
                     f=t.extractfile(m)
@@ -147,6 +191,7 @@ def validate(raw):
     db = unpack(parts['database.tgz'],['pre.sql','post.sql','data.sql','roles.sql','grants.sql','counts','version','rows'])
     require(type(meta['postgres']) is int and db['version'].strip()==str(meta['postgres']).encode(),'source version')
     require(meta['counts']==list(map(int, db['counts'].split(b'|'))),'source counts')
+    validate_state(parts['state.tgz'])
     return meta
 def backup(cold):
     storage()
@@ -227,10 +272,14 @@ def dump_version(data):
     require(versions[0]==versions[1], 'server and pg_dump mismatch')
     return versions[0]
 
+def isolated_unlock(data,secret):
+    from portable import request
+    return run([sys.executable,'-I','-B',str(kit/'portable.py')],'portable',request(secret,data))
+
 def verify_copy(p,portable=False):
     if portable:
-        from portable import prompt,unlock
-        raw=unlock(p.read_bytes(),prompt())
+        from portable import prompt
+        raw=isolated_unlock(p.read_bytes(),prompt())
     else:
         raw=cipher().decrypt(p.read_bytes())
     meta=validate(raw)
@@ -243,12 +292,13 @@ def build(sha):
     objects=[sha,git('rev-parse',sha+'^{tree}')]
     objects.extend(line.split()[2] for line in git('ls-tree','-rt',sha).splitlines())
     pack=run(['git','pack-objects','--stdout'],'git pack',('\n'.join(sorted(set(objects)))+'\n').encode())
-    cmd=['docker','run','--rm','-i','--log-driver','none','--tmpfs','/work:exec,size=600m',
-         '--mount',f'type=bind,src={kit},dst=/kit,readonly']
-    blob=run(cmd+[c['node'],'bash','/kit/build.sh',sha],'linux build',pack)
+    cmd=['docker','run','--rm','-i','--log-driver','none','--tmpfs','/work:exec,size=600m']
+    # The online npm build must not see config.local.json or local helper files.
+    scripts=lambda name: ['--mount',f'type=bind,src={kit/name},dst=/kit/{name},readonly']
+    blob=run(cmd+scripts('build.sh')+[c['node'],'bash','/kit/build.sh',sha],'linux build',pack)
     with tarfile.open(fileobj=io.BytesIO(blob)) as t:
         h=digest(t.extractfile('./release-manifest.json').read())
-    check=run(cmd+['--network','none',c['node'],'bash','/kit/repeat.sh',sha,h],'repeat',blob)
+    check=run(cmd+scripts('repeat.sh')+scripts('select.sh')+['--network','none',c['node'],'bash','/kit/repeat.sh',sha,h],'repeat',blob)
     require(b'REPEAT_OK' in check and b'UNCHANGED' in check,'repeat release')
     print('DEPLOY sandbox PASS',sha,h)
     return blob,h
@@ -375,7 +425,7 @@ def main():
             f.write(sealed)
             f.flush()
             os.fsync(f.fileno())
-        require(unlock(target.read_bytes(),secret)==raw,'portable disk verification')
+        require(isolated_unlock(target.read_bytes(),secret)==raw,'portable disk verification')
         print('PASS portable encryption',target.name)
         return
     if a.action=='BACKUP':
@@ -404,13 +454,10 @@ def main():
         return
     raw=verify_copy(p,a.portable)
     if a.sandbox:
-        if not a.portable: negatives(p)
-        from portable import lock
-        secret=secrets.token_bytes(32)
-        isolated=run([sys.executable,'-I','-B',str(kit/'portable.py')],'portable',secret+lock(raw,secret))
-        require(isolated==raw,'portable roundtrip')
-        raw=isolated
-        print('PASS independent passphrase process')
+        if not a.portable:
+            negatives(p)
+        else:
+            print('PASS independent decryption of supplied portable file')
         release=build(sha)
         integration(raw,release,sha)
         return
