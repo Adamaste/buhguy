@@ -1,0 +1,25 @@
+[Unit]
+Description=Buhguy local health checks
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=buhguy-monitor
+StateDirectoryMode=0700
+LimitFSIZE=16K
+LogRateLimitIntervalSec=1h
+LogRateLimitBurst=12
+CapabilityBoundingSet=
+Environment=PATH=/usr/bin:/bin
+Environment="MAINTENANCE=postgres bank fns backup"
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/buhguy-monitor/check.py
+TimeoutStartSec=45
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=64M
+UMask=0077

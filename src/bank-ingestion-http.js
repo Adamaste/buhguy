@@ -66,7 +66,26 @@ async function bankTransactionIdForObservation(pool, observationId) {
   return Number.isSafeInteger(transactionId) && transactionId > 0 ? transactionId : null;
 }
 
+// Android sends Instant.toString(). Reject calendar rollover and ambiguous local time.
+function utcMillis(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(value)) return NaN;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 19) === value.slice(0, 19) ? ms : NaN;
+}
+
+export function eventRejection(body, startMs, nowMs) {
+  const post = utcMillis(body.eventTime);
+  const capture = utcMillis(body.observedAt);
+  if (![startMs, post, capture, nowMs].every(Number.isFinite) ||
+      post > capture || capture > nowMs || !body.sourceEventId?.trim() ||
+      (body.payload?.occurredAt != null && utcMillis(body.payload.occurredAt) !== post)) {
+    return 'UNTRUSTED_EVENT_TIME_OR_ID';
+  }
+  return post < startMs ? 'BEFORE_BANK_START' : null;
+}
+
 export function createBankIngestionServer({
+  eventStartAt,
   pool,
   logger = console,
   bodyLimit = DEFAULT_BODY_LIMIT,
@@ -76,6 +95,10 @@ export function createBankIngestionServer({
   accountBankOnlyPurchase = writeBankOnlyPurchase,
   now = () => new Date(),
 } = {}) {
+  const startMs = utcMillis(eventStartAt);
+  if (eventStartAt !== undefined && (!Number.isFinite(startMs) || new Date(startMs).toISOString() !== eventStartAt)) {
+    throw new Error('BANK_EVENT_START_AT must be UTC with milliseconds');
+  }
   const handler = createBankIngestionHandler({ pool });
   return http.createServer(async (request, response) => {
     try {
@@ -94,6 +117,10 @@ export function createBankIngestionServer({
       }
       try { validateBankEventInput(body); } catch { return writeJson(response, 400, { status: 'rejected', code: 'INVALID_EVENT' }); }
       if (body.sourceKey !== auth.sourceKey) return writeJson(response, 403, { status: 'rejected', code: 'SOURCE_MISMATCH' });
+      if (eventStartAt !== undefined) {
+        const code = eventRejection(body, startMs, now().getTime());
+        if (code) return writeJson(response, 422, { status: 'rejected', code });
+      }
       const result = await handler({ body });
       let responseResult = result;
       let retryableBankOnlyFailure = false;

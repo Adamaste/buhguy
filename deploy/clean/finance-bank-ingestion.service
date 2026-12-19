@@ -1,0 +1,25 @@
+[Unit]
+Description=Buhguy bank ingestion
+After=postgresql.service network-online.target
+
+[Service]
+User=receiptcollector
+WorkingDirectory=/opt/accountant/receipt-collector
+EnvironmentFile=/etc/finance-receipt-collector/receipt-collector.env
+EnvironmentFile=/etc/finance-receipt-collector/matched-purchase-auto-v2.env
+EnvironmentFile=/etc/finance-receipt-collector/bank-only-purchase.env
+EnvironmentFile=/etc/finance-receipt-collector/clean-start.env
+Environment=TBANK_DEBIT_PURCHASE_PARSER_ENABLED=true
+UnsetEnvironment=BANK_ONLY_PURCHASE_ALFA_START_AT
+ExecStart=/usr/bin/node /opt/accountant/releases/current/bin/bank-ingestion-server.js
+ProtectSystem=strict
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=90
+SendSIGKILL=no
+
+[Install]
+WantedBy=multi-user.target

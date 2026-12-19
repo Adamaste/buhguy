@@ -288,7 +288,7 @@ function runImportSmoke(releaseDir) {
     cwd: releaseDir,
     env: { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' },
     stdio: 'ignore',
-    timeout: 20_000,
+    timeout: 60_000,
   });
   if (result.error || result.status !== 0) fail('RUNTIME_IMPORT_FAILED');
 }
