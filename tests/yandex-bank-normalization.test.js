@@ -328,3 +328,34 @@ test('Yandex Pay outgoing projects only with proven scope and remains unresolved
   assert.equal(journal.postings[0].side, 'DEBIT');
   assert.equal(journal.postings[1].side, 'CREDIT');
 });
+
+test('Yandex purchase prefix does not override cancellation or authorization evidence', () => {
+  for (const payload of [
+    ...['не подтверждена', 'неподтверждённая покупка', 'ожидает подтверждения',
+      'код подтверждения', 'Подтвердить покупку', 'отмена', 'ОТМЕНЕНА', 'отменён',
+      'отказано', 'не одобрена', 'аннулирована', 'недостаточно средств', 'не проведён',
+      'не выполнена', 'не состоялась', 'ошибка оплаты', 'не завершена', 'не прошла',
+    ].map(status => ({ title: 'Тестмаркет', text: 'Покупка на 123.50 RUB. ' + status })),
+    { title: 'Отмена', description: 'Покупка на 123.50 RUB отменена' },
+    { title: 'Запрос', description: 'Покупка на 123.50 RUB. Подтвердите операцию' },
+    { title: 'Покупка отклонена', description: 'Покупка на 123.50 RUB' },
+    { title: 'Тестмаркет', description: 'Покупка на 123.50 RUB', text: 'Подтвердите операцию' },
+  ]) {
+    const result = normalizeBankEvent({ ...payBase, payload });
+    assert.equal(result.eventType, 'UNKNOWN', JSON.stringify(payload));
+    assert.equal(result.normalizationStatus, 'PARTIAL');
+    assert.equal(result.evidenceQuality, 'PARTIAL');
+    assert.equal(result.amount, null);
+  }
+  const purchase = normalizeBankEvent({ ...payBase, payload: {
+    title: 'Тестмаркет', description: 'Покупка на 123.50 RUB ТЕСТМАРКЕТ',
+  } });
+  assert.equal(purchase.eventType, 'PURCHASE');
+  assert.equal(purchase.amount, '123.50');
+  assert.equal(purchase.evidenceQuality, 'EXACT');
+  const merchant = normalizeBankEvent({ ...payBase, payload: {
+    title: 'Отменный кофе', text: 'Покупка на 123.50 RUB',
+  } });
+  assert.equal(merchant.eventType, 'PURCHASE');
+  assert.equal(merchant.merchant, 'Отменный кофе');
+});

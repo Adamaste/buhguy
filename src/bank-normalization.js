@@ -14,6 +14,12 @@ const TBANK_ANDROID_SCHEMA_VERSION = '1';
 const ALFA_ANDROID_SCHEMA_VERSION = '1';
 const YANDEX_PAY_SOURCE_PACKAGE = 'com.yandex.bank';
 const YANDEX_PAY_NOTIFICATION_CHANNEL = 'notification_channel_1';
+// A purchase prefix alone cannot establish settlement. Keep merchant names
+// such as "Отменный кофе" distinct from cancellation and approval requests.
+const YANDEX_PURCHASE_STATUS_PATTERNS = [
+  /(?:^|[^\p{L}])(?:отмен(?:а|ы|у|е|ой|ить|я[а-яё]*|[её]н[а-яё]*)|отклон[а-яё]*|аннулир[а-яё]*|отказ[а-яё]*|неуспеш[а-яё]*|неудач[а-яё]*|недостаточно\s+средств|ошибка\s+(?:оплаты|операции))(?!\p{L})/iu,
+  /(?:^|[^\p{L}])(?:подтверд(?:ите|ить|и)|подтверждени[а-яё]*|неподтвержд[её]н[а-яё]*|не\s+(?:прош[а-яё]*|удалось|провед[её]н[а-яё]*|выполн[её]н[а-яё]*|одобрен[а-яё]*|подтвержд[её]н[а-яё]*|состоял[а-яё]*|заверш[её]н[а-яё]*))(?!\p{L})/iu,
+];
 const SBER_INCOMING_TITLE_PATTERN = /^Перевод по СБП от [\p{L}\p{M} '-]+\.$/u;
 const SBER_OUTGOING_TITLE_PATTERN = /^[\p{L}\p{M}]+ [\p{L}\p{M}]+‑[\p{L}\p{M}]+$/u;
 const SBER_PURCHASE_TITLE_PATTERN = /^Покупка [\p{L}\p{M} .'-]+$/u;
@@ -107,6 +113,10 @@ export function normalizeYandexBankEvent(input) {
     && metadata.sourcePackage === YANDEX_PAY_SOURCE_PACKAGE
     && metadata.notificationChannel === YANDEX_PAY_NOTIFICATION_CHANNEL;
 
+  if (isPurchase && [title, body, normalizeWhitespace(payload.text)].some(value =>
+    YANDEX_PURCHASE_STATUS_PATTERNS.some(pattern => pattern.test(value)))) {
+    return incomplete({ occurred, amount, hasCurrency, hasFinancialMarker });
+  }
   if (!isPurchase && !isIncoming) return incomplete({ occurred, amount, hasCurrency, hasFinancialMarker });
   if (!amount || !occurred || !hasCurrency) return incomplete({ occurred, amount, hasCurrency, hasFinancialMarker: true });
 
