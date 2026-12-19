@@ -128,6 +128,10 @@ integration('bank-only purchase uses ACTIVE ledger, defers receipt candidates, a
     const yandex = await createContext(pool, 'com.yandex.bank');
     for (const [description, expected] of [
       ['Покупка на 123.50 RUB отменена', 'BLOCKED'],
+      ['Покупка на 123.50 RUB не подтверждена', 'BLOCKED'],
+      ['Покупка на 123.50 RUB ожидает подтверждения', 'BLOCKED'],
+      ['Покупка на 123.50 RUB. Отказано', 'BLOCKED'],
+      ['Покупка на 123.50 RUB аннулирована', 'BLOCKED'],
       ['Покупка на 123.50 RUB. Подтвердите операцию', 'BLOCKED'],
       ['Покупка на 123.50 RUB ТЕСТМАРКЕТ', 'PERSISTED'],
     ]) {
