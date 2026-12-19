@@ -1,12 +1,12 @@
 name: CI
 
-# Include the recovery PR stacked on the Yandex guard branch.
+# Run the standard checks for changes to master and pull requests targeting master.
 # Manual dispatch remains available for explicitly approved builds.
 on:
   push:
     branches: [master]
   pull_request:
-    branches: [master, codex/yandex-notification-status-guard]
+    branches: [master]
   workflow_dispatch:
     inputs:
       build_signed_apk:
