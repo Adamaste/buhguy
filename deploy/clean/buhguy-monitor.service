@@ -3,7 +3,8 @@ Description=Buhguy local health checks
 
 [Service]
 Type=oneshot
-DynamicUser=yes
+User=buhguy-health
+Group=buhguy-health
 StateDirectory=buhguy-monitor
 StateDirectoryMode=0700
 LimitFSIZE=16K

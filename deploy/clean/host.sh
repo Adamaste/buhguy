@@ -70,9 +70,8 @@ if [[ $operation = capture ]]; then
     test -s /etc/finance-receipt-collector/clean-start.env
     touch "$work/bootstrap"
   fi
-  chmod 711 "$work"
-  chmod 644 "$work"/{tables,runtime.sql,export.sh,roles.sql}
-  source "$work/capture.sh"
+  # Never resize the host's /run. The private mount dies with the capture processes.
+  unshare --mount --propagation private -- bash "$work/capture.sh"
   exit 0
 fi
 if [[ $operation = verify ]]; then
@@ -140,6 +139,7 @@ if [[ $operation = rebuild ]]; then
   fi
   if [[ ! -e $state/units ]]; then
     umask 022
+    bash "$work/monitor-user.sh"
     for f in "$bank" "$sync.service" "$sync.timer" "$backup.service" "$backup.timer" buhguy-monitor.service buhguy-monitor.timer; do
       install -m644 "$work/$f" "/etc/systemd/system/$f"
     done

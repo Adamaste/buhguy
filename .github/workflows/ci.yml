@@ -131,6 +131,7 @@ jobs:
           "$RUNNER_TEMP/recovery/bin/pip" install -r deploy/clean/requirements.txt
           "$RUNNER_TEMP/recovery/bin/python" -B tests/recovery-checks.py
           bash tests/deploy-transitions.sh
+          bash tests/capture-isolation.sh
 
       - name: Unit tests (no database fixture)
         # These tests exercise root-owned release gates and runuser checks. Use

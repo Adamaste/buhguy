@@ -314,7 +314,7 @@ def remote(operation, sha='', release=None, raw=None, machine='', name='', check
            'reader.sql':reader.read_bytes().replace(b'\r\n',b'\n'),
            'roots':('\n'.join(p.rstrip('/') for p in c['roots'])+'\n').encode()}
     scripts=('backup.sh','buhguy-monitor.service','buhguy-monitor.timer','capture.sh','check.py','clean-start.sh','export.sh','finance-bank-ingestion.service','host.sh','install.sh','load.sh','receipt-collector-pg-backup.service.d.conf','receipt-collector-sync.service.d.conf','restore-state.sh','roles.sql','runtime.sql','select.sh','verify.sh')
-    scripts+=('deploy-state.sh',)
+    scripts+=('deploy-state.sh','monitor-user.sh')
     units=('receipt-collector-sync.service','receipt-collector-sync.timer','receipt-collector-pg-backup.service','receipt-collector-pg-backup.timer')
     for p in [*(kit/n for n in scripts),*(kit.parent/'systemd'/n for n in units)]:
         require(p.is_file() and not p.is_symlink(),"missing recovery component")
