@@ -87,6 +87,7 @@ export function eventRejection(body, startMs, nowMs) {
 export function createBankIngestionServer({
   eventStartAt,
   pool,
+  bankIntakeDisabled = false,
   logger = console,
   bodyLimit = DEFAULT_BODY_LIMIT,
   matchedPurchaseCanary = readMatchedPurchaseReconciliationOptIn(),
@@ -95,14 +96,21 @@ export function createBankIngestionServer({
   accountBankOnlyPurchase = writeBankOnlyPurchase,
   now = () => new Date(),
 } = {}) {
+  if (typeof bankIntakeDisabled !== 'boolean') throw new TypeError('bankIntakeDisabled must be boolean');
   const startMs = utcMillis(eventStartAt);
   if (eventStartAt !== undefined && (!Number.isFinite(startMs) || new Date(startMs).toISOString() !== eventStartAt)) {
     throw new Error('BANK_EVENT_START_AT must be UTC with milliseconds');
   }
-  const handler = createBankIngestionHandler({ pool });
+  const handler = bankIntakeDisabled ? null : createBankIngestionHandler({ pool });
   return http.createServer(async (request, response) => {
     try {
+      if (bankIntakeDisabled) response.setHeader('x-buhguy-bank-intake', 'paused');
       if (request.method === 'GET' && request.url === '/healthz') return writeJson(response, 200, { status: 'ok' });
+      if (bankIntakeDisabled && request.method === 'POST') {
+        response.setHeader('retry-after', '300');
+        response.setHeader('connection', 'close');
+        return writeJson(response, 503, { status: 'unavailable', code: 'BANK_INTAKE_PAUSED' });
+      }
       if (request.url !== '/api/v1/bank/events') return writeJson(response, 404, { status: 'not_found' });
       if (request.method !== 'POST') return writeJson(response, 405, { status: 'rejected', code: 'METHOD_NOT_ALLOWED' });
       if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) return writeJson(response, 415, { status: 'rejected', code: 'UNSUPPORTED_MEDIA_TYPE' });

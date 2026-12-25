@@ -2,6 +2,16 @@
 
 This document is the operational starting point for a new ChatGPT/Codex session.
 
+## Maintenance HTTP preparation (2026-12-25)
+
+An isolated candidate introduces a maintenance-only loopback HTTP entry point.
+It keeps `/healthz` and returns retryable 503 for POST without database access;
+the existing bank/FNS isolation remains required. This is not a new receipt
+read API, bank activation, production deployment, or verified full backup.
+See `docs/http-maintenance-mode.md` for review, testing and rollback gates.
+The operator must verify the installed Android versions and pending queues;
+normal 4xx responses in the checked-in client can permanently reject an event.
+
 ## Amount/time-only receipt and bank candidate search (2026-10-30)
 
 Draft implementation is being prepared from master `bdf76d849225dfbd3127e501e49a2b4904cad348` on branch

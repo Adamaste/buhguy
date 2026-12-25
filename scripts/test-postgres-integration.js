@@ -16,6 +16,7 @@ const integrationFiles = [
   'tests/purchase-details-analytics-postgres.integration.test.js',
   'tests/bank-ingestion-postgres.integration.test.js',
   'tests/bank-device-auth-postgres.integration.test.js',
+  'tests/api-maintenance-postgres.integration.test.js',
   'tests/bank-account-resolution-postgres.integration.test.js',
   'tests/historical-bank-account-resolution-postgres.integration.test.js',
   'tests/chatgpt-accounting-semantic-layer-postgres.integration.test.js',

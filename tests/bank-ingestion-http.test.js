@@ -14,6 +14,7 @@ test('health and HTTP rejection contract do not expose internals', async () => {
     const health = await fetch(`${base}/healthz`);
     assert.equal(health.status, 200);
     assert.deepEqual(await health.json(), { status: 'ok' });
+    assert.equal(health.headers.get('x-buhguy-bank-intake'), null);
 
     const method = await fetch(`${base}/api/v1/bank/events`);
     assert.equal(method.status, 405);
@@ -23,6 +24,39 @@ test('health and HTTP rejection contract do not expose internals', async () => {
     const media = await fetch(`${base}/api/v1/bank/events`, { method: 'POST', headers: { authorization: 'Bearer malformed', 'content-type': 'text/plain' }, body: '{}' });
     assert.equal(media.status, 415);
   });
+});
+
+test('maintenance HTTP preserves health and defers every bank POST before touching the database', async () => {
+  let queries = 0;
+  const pool = { query: async () => { queries++; throw new Error('database must not be used'); },
+    connect: async () => { queries++; throw new Error('database must not be used'); } };
+  const server = createBankIngestionServer({ pool, bankIntakeDisabled: true });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const health = await fetch(`${base}/healthz`);
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), { status: 'ok' });
+    assert.equal(health.headers.get('x-buhguy-bank-intake'), 'paused');
+    assert.equal((await fetch(`${base}/api/v1/bank/events`)).status, 405);
+    assert.equal((await fetch(`${base}/not-a-route`)).status, 404);
+    const requests = [
+      { method: 'POST', body: 'invalid json' },
+      { method: 'POST', headers: { authorization: 'Bearer synthetic', 'content-type': 'application/json' }, body: '{}' },
+      { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ eventTime: '2020-01-01T00:00:00Z' }) },
+    ];
+    for (const request of requests) {
+      const response = await fetch(`${base}/api/v1/bank/events`, request);
+      assert.equal(response.status, 503);
+      assert.equal(response.headers.get('retry-after'), '300');
+      assert.deepEqual(await response.json(), { status: 'unavailable', code: 'BANK_INTAKE_PAUSED' });
+    }
+    for (const route of ['/api/v1/bank/events?retry=1', '/api/v1/bank/events/', '/unexpected']) {
+      assert.equal((await fetch(`${base}${route}`, { method: 'POST', body: '{}' })).status, 503);
+    }
+    assert.equal(queries, 0);
+  } finally { await new Promise((resolve) => server.close(resolve)); }
+  assert.throws(() => createBankIngestionServer({ bankIntakeDisabled: 'true' }), /must be boolean/);
 });
 
 test('HTTP infrastructure failures are generic and do not expose database details', async () => {
