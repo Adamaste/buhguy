@@ -347,6 +347,8 @@ jobs:
           if ! id receiptcollector >/dev/null 2>&1; then
             sudo useradd --system --no-create-home --shell /usr/sbin/nologin receiptcollector
           fi
+          if [ ! -e /usr/bin/node ]; then sudo ln -s "$(command -v node)" /usr/bin/node; fi
+          sudo -u receiptcollector /usr/bin/node --version
           sudo install -d -m 755 "/opt/accountant/releases/$CANDIDATE_SHA" /etc/buhguy
           sudo tar -xzf "$out/runtime-$CANDIDATE_SHA.tar.gz" -C "/opt/accountant/releases/$CANDIDATE_SHA"
           sudo ln -s "$CANDIDATE_SHA" /opt/accountant/releases/current
