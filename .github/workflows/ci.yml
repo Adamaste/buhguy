@@ -293,3 +293,53 @@ jobs:
         if: always()
         shell: bash
         run: rm -f "$RUNNER_TEMP/buhguy-bank-collector.jks"
+
+  maintenance-release-candidate:
+    if: ${{ github.event_name == 'pull_request' && github.head_ref == 'codex/http-maintenance-20261225' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build and verify sealed runtime
+        shell: bash
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          stage="$RUNNER_TEMP/runtime-stage"
+          out="$RUNNER_TEMP/maintenance-candidate"
+          mkdir -m 755 "$stage" "$out"
+          paths=(bin src db/migrations package.json package-lock.json deploy/runtime-release.mjs)
+          for file in scripts/migrate-prod-troika-024.mjs scripts/migrate-prod-bank-only-025.mjs \
+            scripts/migrate-prod-bank-reconciliation-026.mjs scripts/manual-bank-reconciliation-review.mjs \
+            scripts/migrate-prod-bank-only-027.mjs scripts/migrate-prod-prepayment-028.mjs; do
+            if git cat-file -e "$CANDIDATE_SHA:$file" 2>/dev/null; then paths+=("$file"); fi
+          done
+          git archive --format=tar "$CANDIDATE_SHA" "${paths[@]}" | tar -xf - -C "$stage"
+          (cd "$stage" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund)
+          node "$stage/deploy/runtime-release.mjs" seal --source-root "$GITHUB_WORKSPACE" \
+            --release-dir "$stage" --sha "$CANDIDATE_SHA" > "$out/seal.json"
+          manifest=$(sha256sum "$stage/release-manifest.json" | cut -d' ' -f1)
+          node "$stage/deploy/runtime-release.mjs" verify --release-dir "$stage" \
+            --sha "$CANDIDATE_SHA" --manifest-sha256 "$manifest" > "$out/verify.json"
+          tar -C "$stage" -czf "$out/runtime-$CANDIDATE_SHA.tar.gz" .
+          git show "$CANDIDATE_SHA:deploy/inplace/buhguy-http-maintenance.service" > "$out/buhguy-http-maintenance.service"
+          (cd "$out" && sha256sum "runtime-$CANDIDATE_SHA.tar.gz" buhguy-http-maintenance.service > SHA256SUMS)
+          cat "$out/seal.json" "$out/verify.json" "$out/SHA256SUMS"
+      - name: Upload reviewed candidate inputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: maintenance-runtime-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/maintenance-candidate/
+          if-no-files-found: error
+          retention-days: 7
