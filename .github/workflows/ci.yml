@@ -336,6 +336,41 @@ jobs:
           git show "$CANDIDATE_SHA:deploy/inplace/buhguy-http-maintenance.service" > "$out/buhguy-http-maintenance.service"
           (cd "$out" && sha256sum "runtime-$CANDIDATE_SHA.tar.gz" buhguy-http-maintenance.service > SHA256SUMS)
           cat "$out/seal.json" "$out/verify.json" "$out/SHA256SUMS"
+      - name: Test candidate service on disposable runner
+        shell: bash
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/maintenance-candidate"
+          trap 'sudo systemctl stop buhguy-http-maintenance.service || true' EXIT
+          if ! id receiptcollector >/dev/null 2>&1; then
+            sudo useradd --system --no-create-home --shell /usr/sbin/nologin receiptcollector
+          fi
+          sudo install -d -m 755 "/opt/accountant/releases/$CANDIDATE_SHA" /etc/buhguy
+          sudo tar -xzf "$out/runtime-$CANDIDATE_SHA.tar.gz" -C "/opt/accountant/releases/$CANDIDATE_SHA"
+          sudo ln -s "$CANDIDATE_SHA" /opt/accountant/releases/current
+          sudo install -m 644 "$out/buhguy-http-maintenance.service" /etc/systemd/system/buhguy-http-maintenance.service
+          sudo systemctl daemon-reload
+          sudo systemctl start buhguy-http-maintenance.service
+          if systemctl is-active --quiet buhguy-http-maintenance.service; then
+            echo 'Service started without maintenance marker' >&2; exit 1
+          fi
+          sudo install -m 600 /dev/null /etc/buhguy/maintenance.lock
+          sudo systemctl start buhguy-http-maintenance.service
+          systemctl is-active --quiet buhguy-http-maintenance.service
+          headers="$RUNNER_TEMP/maintenance-headers"
+          body="$RUNNER_TEMP/maintenance-body"
+          for attempt in {1..20}; do
+            if curl --noproxy '*' -fsS -D "$headers" -o "$body" http://127.0.0.1:8787/healthz; then break; fi
+            sleep 1
+          done
+          grep -qi '^x-buhguy-bank-intake: paused' "$headers"
+          grep -q '"status":"ok"' "$body"
+          code=$(curl --noproxy '*' -sS -o "$body" -w '%{http_code}' -X POST -d 'synthetic' http://127.0.0.1:8787/api/v1/bank/events)
+          test "$code" = 503
+          grep -q '"code":"BANK_INTAKE_PAUSED"' "$body"
+          echo 'DISPOSABLE_SYSTEMD_MAINTENANCE_HTTP_PASS'
       - name: Upload reviewed candidate inputs
         uses: actions/upload-artifact@v4
         with:
