@@ -30,11 +30,11 @@ export async function persistQuarantineEvent(pool, event) {
     await client.query('SET LOCAL synchronous_commit = on');
     const inserted = await client.query(`INSERT INTO buhguy_quarantine.inbox
       (bank_source_id,event_key,event_sha256,event) VALUES($1,$2,$3,$4::jsonb)
-      ON CONFLICT (bank_source_id,event_key) DO NOTHING RETURNING id`,
+      ON CONFLICT (bank_source_id,event_key,event_sha256) DO NOTHING RETURNING id`,
     [event.sourceId, event.key, event.digest, event.json]);
     let status = 'created';
     if (!inserted.rowCount) {
-      const prior = await client.query('SELECT event_sha256 FROM buhguy_quarantine.inbox WHERE bank_source_id=$1 AND event_key=$2', [event.sourceId, event.key]);
+      const prior = await client.query('SELECT event_sha256 FROM buhguy_quarantine.inbox WHERE bank_source_id=$1 AND event_key=$2 AND event_sha256=$3', [event.sourceId, event.key, event.digest]);
       if (prior.rowCount !== 1 || prior.rows[0].event_sha256.trim() !== event.digest) throw new Error('event identity conflict');
       status = 'duplicate';
     }

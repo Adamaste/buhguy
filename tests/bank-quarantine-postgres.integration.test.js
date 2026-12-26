@@ -51,15 +51,22 @@ integration('isolated quarantine durably receives synthetic events without touch
     const post = (item, token) => fetch(base, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(item) });
     let response = await post(event, one.token); assert.equal(response.status, 201); assert.equal((await response.json()).status, 'created');
     response = await post(event, two.token); assert.equal(response.status, 200); assert.equal((await response.json()).status, 'duplicate');
-    response = await post({ ...event, payload: { text: 'different' } }, one.token); assert.equal(response.status, 503);
+    response = await post({ ...event, payload: { text: 'different' } }, one.token); assert.equal(response.status, 201);
     response = await post({ ...event, sourceEventId: 'synthetic-repost' }, one.token); assert.equal(response.status, 201);
     response = await post({ ...event, sourceEventId: 'unauthorized' }, 'invalid'); assert.equal(response.status, 503);
     const parallel = await Promise.all([post({ ...event, sourceEventId: 'simultaneous' }, one.token), post({ ...event, sourceEventId: 'simultaneous' }, two.token)]);
     assert.deepEqual(parallel.map(item => item.status).sort(), [201, 503]);
     response = await post({ ...event, sourceEventId: 'simultaneous' }, two.token); assert.equal(response.status, 200);
     const inbox = await pool.query('SELECT event FROM buhguy_quarantine.inbox ORDER BY id');
-    assert.equal(inbox.rowCount, 3);
+    assert.equal(inbox.rowCount, 4);
     assert.equal(inbox.rows[0].event.observedAt, 'untrusted');
+    const conflicting = (await pool.query("SELECT id FROM buhguy_quarantine.inbox WHERE event->>'sourceEventId'='synthetic-old' ORDER BY id")).rows;
+    assert.equal(conflicting.length, 2);
+    for (const row of conflicting) {
+      const conflict = await inspectQuarantine(pool, Number(row.id));
+      assert.ok(conflict.probable.inbox > 0);
+      assert.equal((await confirmQuarantinePurchase(pool, { id: conflict.id, digest: conflict.digest, scopeKey: 'synthetic', startAt: '2026-01-01T00:00:00.000Z' })).reasonCode, 'POSSIBLE_DUPLICATE');
+    }
     assert.deepEqual(await counts(), before);
 
     // One explicit synthetic confirmation; a repost with another ID must not

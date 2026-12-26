@@ -27,10 +27,11 @@ export async function inspectQuarantine(pool, id) {
   let normalized;
   try { normalized = normalizeBankEvent(event); } catch { normalized = { eventType: 'UNKNOWN', direction: 'UNKNOWN', normalizationStatus: 'INVALID_TIME' }; }
   const matches = await pool.query(`SELECT
-    (SELECT count(*)::int FROM buhguy_quarantine.inbox other WHERE other.bank_source_id=$1 AND other.id<>$2 AND other.event->'payload'=$3::jsonb) AS inbox,
-    (SELECT count(*)::int FROM public.bank_event_observations o WHERE o.bank_source_id=$1 AND o.payload=$3::jsonb
-      AND o.source_event_id IS DISTINCT FROM $4) AS history`,
-  [row.bank_source_id, row.id, JSON.stringify(event.payload), event.sourceEventId]);
+    (SELECT count(*)::int FROM buhguy_quarantine.inbox other WHERE other.bank_source_id=$1 AND other.id<>$2 AND (other.event_key=$5 OR other.event->'payload'=$3::jsonb)) AS inbox,
+    (SELECT count(*)::int FROM public.bank_event_observations o WHERE o.bank_source_id=$1 AND
+      ((o.payload=$3::jsonb AND o.source_event_id IS DISTINCT FROM $4) OR
+       (o.source_event_id=$4 AND o.payload<>$3::jsonb))) AS history`,
+  [row.bank_source_id, row.id, JSON.stringify(event.payload), event.sourceEventId, prepared.key]);
   let nearby = 0;
   if (normalized.amount && normalized.currency && normalized.occurredAt) {
     const same = await pool.query(`SELECT count(*)::int AS n FROM public.bank_transactions t

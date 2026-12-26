@@ -14,7 +14,9 @@ those tables. Quarantine authentication does not update `last_used_at`. The API 
 a successful transaction COMMIT with local synchronous WAL flush. PostgreSQL does
 not provide an independent external backup; loss of this server can still lose an
 acknowledged event. A lost or ambiguous commit is retried and a stable event ID is
-deduplicated per source. Reused IDs with changed content return 503, not success.
+deduplicated per source. Reused IDs with changed content are durably retained as
+separate conflicting variants and block manual posting until independently resolved.
+This avoids an endless retry while preserving both versions for review.
 An event without a valid ID or with unsupported structure returns 503 and remains
 on a compatible Android client. Unauthenticated events are never stored. A repost
 with a new ID is held as a separate inbox item; it is not proof of a new purchase.

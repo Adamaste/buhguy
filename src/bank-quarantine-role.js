@@ -17,8 +17,15 @@ export async function assertQuarantineRole(pool) {
       has_table_privilege(current_user,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR
       has_any_column_privilege(current_user,c.oid,'INSERT,UPDATE,REFERENCES'))`);
   if (unsafe.rows?.[0]?.n !== 0) throw new Error('ROLE_WRITES_PUBLIC');
-  const inbox = await pool.query(`SELECT has_table_privilege(current_user,'buhguy_quarantine.inbox','SELECT') AS can_read,
-    has_table_privilege(current_user,'buhguy_quarantine.inbox','INSERT') AS can_insert,
+  const inbox = await pool.query(`SELECT
+    has_column_privilege(current_user,'buhguy_quarantine.inbox','id','SELECT') AND
+    has_column_privilege(current_user,'buhguy_quarantine.inbox','bank_source_id','SELECT') AND
+    has_column_privilege(current_user,'buhguy_quarantine.inbox','event_key','SELECT') AND
+    has_column_privilege(current_user,'buhguy_quarantine.inbox','event_sha256','SELECT') AS can_read,
+    has_column_privilege(current_user,'buhguy_quarantine.inbox','bank_source_id','INSERT') AND
+    has_column_privilege(current_user,'buhguy_quarantine.inbox','event_key','INSERT') AND
+    has_column_privilege(current_user,'buhguy_quarantine.inbox','event_sha256','INSERT') AND
+    has_column_privilege(current_user,'buhguy_quarantine.inbox','event','INSERT') AS can_insert,
     has_function_privilege(current_user,'pg_catalog.pg_ls_waldir()','EXECUTE') AS can_check_wal,
     has_table_privilege(current_user,'buhguy_quarantine.inbox','UPDATE,DELETE,TRUNCATE') AS can_change_inbox,
     has_any_column_privilege(current_user,'buhguy_quarantine.inbox','UPDATE') AS can_update_columns`);

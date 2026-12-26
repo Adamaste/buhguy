@@ -12,7 +12,7 @@ CREATE TABLE buhguy_quarantine.inbox (
   posted_at TIMESTAMPTZ,
   posted_bank_transaction_id BIGINT REFERENCES public.bank_transactions(id) ON DELETE RESTRICT,
   CHECK ((posted_at IS NULL) = (posted_bank_transaction_id IS NULL)),
-  UNIQUE (bank_source_id, event_key)
+  UNIQUE (bank_source_id, event_key, event_sha256)
 );
 REVOKE ALL ON ALL TABLES IN SCHEMA buhguy_quarantine FROM PUBLIC;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA buhguy_quarantine FROM PUBLIC;
