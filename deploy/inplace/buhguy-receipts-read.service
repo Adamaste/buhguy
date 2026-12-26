@@ -1,0 +1,25 @@
+[Unit]
+Description=Buhguy authenticated read-only receipts API
+After=postgresql@18-main.service
+
+[Service]
+Type=simple
+User=buhguy_receipts_ro
+Group=buhguy_receipts_ro
+WorkingDirectory=/opt/accountant/receipts-read-current
+ExecStart=/usr/bin/node /opt/accountant/receipts-read-current/bin/receipts-read-server.js
+LoadCredential=receipts-api-token:/etc/buhguy/receipts-api.token
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=15s
+MemoryMax=128M
+TasksMax=32
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UnsetEnvironment=PGPASSWORD PGPASSFILE PGHOST PGHOSTADDR PGPORT PGDATABASE PGUSER PGOPTIONS
+
+[Install]
+WantedBy=multi-user.target

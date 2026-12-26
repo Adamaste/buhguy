@@ -1,0 +1,7 @@
+# Insert inside the existing site block only after separate deployment approval.
+# Caddy 2.6.x uses skip_log (newer versions call it log_skip).
+@receipts_read path /api/v1/receipts /api/v1/receipts/*
+skip_log @receipts_read
+handle @receipts_read {
+    reverse_proxy 127.0.0.1:8788
+}
