@@ -3,7 +3,7 @@
 # disposable runner. It must never be invoked on a user's machine or VPS.
 set -euo pipefail
 [[ ${CI:-} = true && ${GITHUB_ACTIONS:-} = true && ${RUNNER_ENVIRONMENT:-} = github-hosted ]]
-[[ ${CANDIDATE_SHA:-} =~ ^[a-f0-9]{40}$ && ${BASE_SHA:-} =~ ^[a-f0-9]{40}$ ]]
+[[ ${CANDIDATE_SHA:-} =~ ^[a-f0-9]{40}$ && ${BASE_SHA:-} =~ ^[a-f0-9]{40}$ && ${INSTALLED_SHA:-} =~ ^[a-f0-9]{40}$ && ${INSTALLED_MANIFEST_SHA:-} =~ ^[a-f0-9]{64}$ ]]
 test ! -e /opt/accountant
 test ! -e /etc/buhguy
 test ! -e /etc/systemd/system/buhguy-bank-quarantine.service
@@ -21,11 +21,12 @@ sudo -u postgres createdb finance_receipt_collector
 sudo useradd --system --no-create-home --user-group --shell /usr/sbin/nologin buhguy_quarantine
 sudo useradd --system --no-create-home --user-group --shell /usr/sbin/nologin receiptcollector
 if [ ! -e /usr/bin/node ]; then sudo ln -s "$(command -v node)" /usr/bin/node; fi
-sudo install -d -m 755 "/opt/accountant/releases/$CANDIDATE_SHA" "/opt/accountant/releases/$BASE_SHA" /etc/buhguy
-for sha in "$CANDIDATE_SHA" "$BASE_SHA"; do
+sudo install -d -m 755 "/opt/accountant/releases/$CANDIDATE_SHA" "/opt/accountant/releases/$BASE_SHA" "/opt/accountant/releases/$INSTALLED_SHA" /etc/buhguy
+for sha in "$CANDIDATE_SHA" "$BASE_SHA" "$INSTALLED_SHA"; do
   sudo tar -xzf "$RUNNER_TEMP/runtime-$sha.tar.gz" -C "/opt/accountant/releases/$sha"
   manifest=$(sudo sha256sum "/opt/accountant/releases/$sha/release-manifest.json" | cut -d' ' -f1)
   sudo -u receiptcollector /usr/bin/node "/opt/accountant/releases/$sha/deploy/runtime-release.mjs" verify --release-dir "/opt/accountant/releases/$sha" --sha "$sha" --manifest-sha256 "$manifest"
+  if [ "$sha" = "$INSTALLED_SHA" ]; then test "$manifest" = "$INSTALLED_MANIFEST_SHA"; fi
 done
 sudo ln -s "releases/$CANDIDATE_SHA" /opt/accountant/bank-quarantine-current
 sudo ln -s "$BASE_SHA" /opt/accountant/releases/current
@@ -74,3 +75,13 @@ test "$code" = 503
 test "$(sudo -u postgres psql -XAt -d finance_receipt_collector -c 'SELECT count(*) FROM buhguy_quarantine.inbox')" = 1
 test "$(sudo -u postgres psql -XAt -d finance_receipt_collector -c 'SELECT count(*) FROM ledger_entries')" = 0
 echo DISPOSABLE_SYSTEMD_START_STOP_ROLLBACK_PASS
+# Restore the exact installed release pointer without starting its old combined
+# bank process. Accepted inbox rows remain intact; the existing bank unit stays off.
+sudo systemctl stop buhguy-http-maintenance.service
+sudo ln -sfn "$INSTALLED_SHA" /opt/accountant/releases/current
+test "$(readlink -f /opt/accountant/releases/current)" = "/opt/accountant/releases/$INSTALLED_SHA"
+sudo -u receiptcollector /usr/bin/node "/opt/accountant/releases/current/deploy/runtime-release.mjs" verify --release-dir /opt/accountant/releases/current --sha "$INSTALLED_SHA" --manifest-sha256 "$INSTALLED_MANIFEST_SHA"
+test "$(sudo -u postgres psql -XAt -d finance_receipt_collector -c 'SELECT count(*) FROM buhguy_quarantine.inbox')" = 1
+test "$(sudo -u postgres psql -XAt -d finance_receipt_collector -c 'SELECT count(*) FROM ledger_entries')" = 0
+test -e /etc/buhguy/maintenance.lock
+echo DISPOSABLE_INSTALLED_RELEASE_POINTER_ROLLBACK_PASS

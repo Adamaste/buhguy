@@ -40,6 +40,8 @@ jobs:
     env:
       CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      INSTALLED_SHA: ae78b02468da4d00ae4cabf33058570ccb4f6249
+      INSTALLED_MANIFEST_SHA: 3fb3ee99b2227916edbb3adbbb016e4d618b4c3f9c629b47efc0faa9da51e20e
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@v4
@@ -56,7 +58,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
           [[ "$BASE_SHA" =~ ^[a-f0-9]{40}$ && "$CANDIDATE_SHA" =~ ^[a-f0-9]{40}$ ]]
-          for sha in "$CANDIDATE_SHA" "$BASE_SHA"; do
+          for sha in "$CANDIDATE_SHA" "$BASE_SHA" "$INSTALLED_SHA"; do
             stage="$RUNNER_TEMP/runtime-$sha"; mkdir "$stage"
             paths=(bin src db/migrations package.json package-lock.json deploy/runtime-release.mjs)
             for f in scripts/migrate-prod-troika-024.mjs scripts/migrate-prod-bank-only-025.mjs scripts/migrate-prod-bank-reconciliation-026.mjs scripts/manual-bank-reconciliation-review.mjs scripts/migrate-prod-bank-only-027.mjs scripts/migrate-prod-prepayment-028.mjs; do
@@ -67,6 +69,9 @@ jobs:
             node "$stage/deploy/runtime-release.mjs" seal --source-root "$GITHUB_WORKSPACE" --release-dir "$stage" --sha "$sha"
             manifest=$(sha256sum "$stage/release-manifest.json" | cut -d' ' -f1)
             node "$stage/deploy/runtime-release.mjs" verify --release-dir "$stage" --sha "$sha" --manifest-sha256 "$manifest"
+            if [ "$sha" = "$INSTALLED_SHA" ]; then
+              test "$manifest" = "$INSTALLED_MANIFEST_SHA" || { echo 'Installed runtime reconstruction does not match VPS manifest' >&2; exit 1; }
+            fi
             tar -C "$stage" -czf "$RUNNER_TEMP/runtime-$sha.tar.gz" .
           done
           sha256sum "$RUNNER_TEMP/runtime-$CANDIDATE_SHA.tar.gz" > "$RUNNER_TEMP/quarantine-runtime.sha256"
