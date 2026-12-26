@@ -65,7 +65,7 @@ integration('isolated quarantine durably receives synthetic events without touch
     for (const row of conflicting) {
       const conflict = await inspectQuarantine(pool, Number(row.id));
       assert.ok(conflict.probable.inbox > 0);
-      assert.equal((await confirmQuarantinePurchase(pool, { id: conflict.id, digest: conflict.digest, scopeKey: 'synthetic', startAt: '2026-01-01T00:00:00.000Z' })).reasonCode, 'POSSIBLE_DUPLICATE');
+      assert.equal((await confirmQuarantinePurchase(pool, { id: conflict.id, digest: conflict.digest, scopeKey: 'synthetic', startAt: '2026-01-01T00:00:00.000Z', guard })).reasonCode, 'POSSIBLE_DUPLICATE');
     }
     assert.deepEqual(await counts(), before);
 
@@ -91,17 +91,18 @@ integration('isolated quarantine durably receives synthetic events without touch
     const item = await inspectQuarantine(pool, Number(row.id));
     assert.equal(item.probable.history + item.probable.inbox + item.probable.nearby, 0);
     const cutoff = new Date(Date.now() - 86400000).toISOString();
-    await assert.rejects(confirmQuarantinePurchase(pool, { id: item.id, digest: '0'.repeat(64), scopeKey, startAt: cutoff }), /CONFIRMATION_MISMATCH/);
+    await assert.rejects(confirmQuarantinePurchase(pool, { id: item.id, digest: '0'.repeat(64), scopeKey, startAt: cutoff, guard }), /CONFIRMATION_MISMATCH/);
+    await assert.rejects(confirmQuarantinePurchase(pool, { id: item.id, digest: item.digest, scopeKey, startAt: cutoff, guard: async () => { throw new Error('INSUFFICIENT_SPACE'); } }), /INSUFFICIENT_SPACE/);
     assert.deepEqual(await counts(), before);
-    const confirmed = await confirmQuarantinePurchase(pool, { id: item.id, digest: item.digest, scopeKey, startAt: cutoff });
+    const confirmed = await confirmQuarantinePurchase(pool, { id: item.id, digest: item.digest, scopeKey, startAt: cutoff, guard });
     assert.equal(confirmed.status, 'PERSISTED', confirmed.reasonCode);
-    assert.equal((await confirmQuarantinePurchase(pool, { id: item.id, digest: item.digest, scopeKey, startAt: cutoff })).status, 'ALREADY_POSTED');
+    assert.equal((await confirmQuarantinePurchase(pool, { id: item.id, digest: item.digest, scopeKey, startAt: cutoff, guard })).status, 'ALREADY_POSTED');
     const repost = await post({ ...purchase, sourceEventId: 'purchase-reposted', eventTime: new Date().toISOString() }, credential.token);
     assert.equal(repost.status, 201);
     const repostId = (await pool.query("SELECT id FROM buhguy_quarantine.inbox WHERE event->>'sourceEventId'='purchase-reposted'")).rows[0].id;
     const other = await inspectQuarantine(pool, Number(repostId));
     assert.ok(other.probable.history > 0);
-    assert.equal((await confirmQuarantinePurchase(pool, { id: other.id, digest: other.digest, scopeKey, startAt: cutoff })).reasonCode, 'POSSIBLE_DUPLICATE');
+    assert.equal((await confirmQuarantinePurchase(pool, { id: other.id, digest: other.digest, scopeKey, startAt: cutoff, guard })).reasonCode, 'POSSIBLE_DUPLICATE');
     assert.ok(await pendingQuarantineCount(pool) >= 1);
     const entries = (await pool.query("SELECT count(*)::int AS n FROM ledger_entries WHERE scope_id=$1 AND derivation_rule='LEDGER_BANK_ONLY_PURCHASE_V1'", [scope.id])).rows[0].n;
     assert.equal(entries, 1);
@@ -112,7 +113,7 @@ integration('isolated quarantine durably receives synthetic events without touch
     const partial = await inspectQuarantine(pool, interruptedId);
     assert.equal(partial.partiallyIngested, true);
     assert.equal((await listPendingQuarantine(pool)).find(row => row.id === interruptedId).partiallyIngested, true);
-    assert.equal((await confirmQuarantinePurchase(pool, { id: partial.id, digest: partial.digest, scopeKey, startAt: cutoff })).status, 'PERSISTED');
+    assert.equal((await confirmQuarantinePurchase(pool, { id: partial.id, digest: partial.digest, scopeKey, startAt: cutoff, guard })).status, 'PERSISTED');
     assert.equal((await inspectQuarantine(pool, interruptedId)).alreadyPosted, true);
   } finally {
     if (server) await new Promise(resolve => server.close(resolve));

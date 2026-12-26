@@ -2,6 +2,7 @@
 import { createInterface } from 'node:readline/promises';
 import pg from 'pg';
 import { pendingQuarantineCount, listPendingQuarantine, inspectQuarantine, confirmQuarantinePurchase } from '../src/bank-quarantine-review.js';
+import { createQuarantineGuard } from '../src/bank-quarantine-guard.js';
 
 // Interactive operator tool; not exposed via HTTP or started automatically.
 if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('INTERACTIVE_TERMINAL_REQUIRED');
@@ -23,7 +24,7 @@ try {
       const rl = createInterface({ input: process.stdin, output: process.stdout });
       let answer; try { answer = await rl.question(`Confirm exactly one purchase by typing ${expected}: `); } finally { rl.close(); }
       if (answer !== expected) throw new Error('CONFIRMATION_REQUIRED');
-      console.log(JSON.stringify(await confirmQuarantinePurchase(pool, { id: item.id, digest: item.digest, scopeKey, startAt })));
+      console.log(JSON.stringify(await confirmQuarantinePurchase(pool, { id: item.id, digest: item.digest, scopeKey, startAt, guard: createQuarantineGuard({ pool }) })));
     }
   }
 } catch (error) {

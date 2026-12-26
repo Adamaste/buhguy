@@ -53,9 +53,9 @@ export async function inspectQuarantine(pool, id) {
 // ingestion and ledger writers retain their own transactional/idempotent checks.
 // A crash can leave an observation without a ledger or marker: retry is safe for
 // that same ID, and all other IDs with probable matches remain blocked.
-export async function confirmQuarantinePurchase(pool, { id, digest, scopeKey, startAt, alfaStartAt = null }) {
+export async function confirmQuarantinePurchase(pool, { id, digest, scopeKey, startAt, alfaStartAt = null, guard }) {
   if (!validId(id) || !/^[a-f0-9]{64}$/.test(digest ?? '') || !/^[a-zA-Z0-9._-]{1,128}$/.test(scopeKey ?? '') ||
-      !Number.isFinite(Date.parse(startAt)) || new Date(startAt).toISOString() !== startAt) throw new Error('CONFIRMATION_INVALID');
+      !Number.isFinite(Date.parse(startAt)) || new Date(startAt).toISOString() !== startAt || typeof guard !== 'function') throw new Error('CONFIRMATION_INVALID');
   const first = await inspectQuarantine(pool, id);
   if (first.digest !== digest) throw new Error('CONFIRMATION_MISMATCH');
   const lock = await pool.connect();
@@ -70,6 +70,7 @@ export async function confirmQuarantinePurchase(pool, { id, digest, scopeKey, st
     if (item.probable.inbox || item.probable.history || item.probable.nearby) return { status: 'BLOCKED', reasonCode: 'POSSIBLE_DUPLICATE' };
     try { validateBankEventInput(item.event); } catch { return { status: 'BLOCKED', reasonCode: 'UNTRUSTED_EVENT' }; }
     if (item.normalized.eventType !== 'PURCHASE' || item.normalized.direction !== 'DEBIT') return { status: 'BLOCKED', reasonCode: 'NOT_A_PROVEN_PURCHASE' };
+    await guard();
     const saved = await ingestBankEvent(pool, item.event);
     if (!['created', 'duplicate'].includes(saved.status)) return { status: 'BLOCKED', reasonCode: 'INGEST_REJECTED' };
     let txId = saved.transactionId;
@@ -78,6 +79,7 @@ export async function confirmQuarantinePurchase(pool, { id, digest, scopeKey, st
       if (tx.rowCount !== 1) throw new Error('TRANSACTION_NOT_FOUND');
       txId = Number(tx.rows[0].id);
     }
+    await guard();
     const outcome = await writeBankOnlyPurchase(pool, { bankTransactionId: txId, optIn: { enabled: true, scopeKey, startAt, alfaStartAt } });
     if (!['PERSISTED', 'REUSED'].includes(outcome.status)) return { status: 'BLOCKED', reasonCode: outcome.reasonCode };
     const marked = await pool.query(`UPDATE buhguy_quarantine.inbox SET posted_at=clock_timestamp(),posted_bank_transaction_id=$1

@@ -36,6 +36,8 @@ tablespace are on the same filesystem; the runtime guard checks `/` and cannot
 itself prove that mapping. The proposed inbox uses `pg_default`; recheck the
 actual tablespace after any schema change. A stopped service, Caddy outage or rapid disk change can
 still affect delivery. Health is liveness only and does not promise intake works.
+The operator CLI repeats the same guard before ingestion and before posting; a
+failure between these stages leaves an explicitly flagged partial observation.
 
 The operator-only local Unix-socket CLI `bin/bank-quarantine-review.js` supports
 `count`, `list [after-id]`, `inspect <id>` and `confirm <id> <scope> <start-utc>`.
