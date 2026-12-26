@@ -45,6 +45,34 @@ inbox and authenticate devices but is denied insertion into financial tables.
 - FNS requires independent review of its last failure, authorization and any
   catch-up/accounting paths before a separately approved start.
 
+## Proposed staged deployment and rollback
+
+1. Keep the existing bank/FNS units isolated. Recheck active processes, marker,
+   PostgreSQL, disk and WAL, existing release/manifest, and take a fresh external
+   full backup with an actual isolated restore. Resolve any exception separately.
+2. Review exact source and signed/hashed release artifact; test startup and
+   rollback on a disposable systemd VM using only synthetic credentials. Verify
+   Caddy preserves the retry semantics and does not return permanent errors to the
+   current Android clients. Obtain separate owner authorization for deployment,
+   the database schema/role changes and the intended intake behavior.
+3. If approved, install the candidate and a dedicated least-privilege role and
+   separate inbox schema, without activating existing bank/FNS services. Check
+   the actual role cannot modify any accounting tables, and configure a proven
+   operation-specific disk guard. This prototype does not implement these steps.
+4. Only after explicit permission, enable the separately managed inbox and perform
+   a bounded delivery test; verify persisted data before any acknowledgement,
+   both phone credentials, lack of financial writes and resource headroom. Unknown
+   and republished events remain for human review, never automatic expenses.
+5. On failure stop the new inbox and route bank POSTs to retryable 503, restore the
+   previously verified application release if needed, and keep the existing marker.
+   Preserve the inbox and all its data: phones may already have marked messages
+   SENT. Do not roll back by dropping the schema or replaying its contents. A
+   complete review and tested promotion workflow is a separate future stage.
+
+The previously installed ae78 runtime manifest was checked read-only; a real
+rollback of a deployed version has not yet been rehearsed. PR #202 is a dependency
+for review, not permission to install or merge either change.
+
 ## Synthetic tests
 
 `node --test tests/bank-quarantine.test.js`
