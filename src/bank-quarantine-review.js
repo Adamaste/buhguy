@@ -29,17 +29,18 @@ export async function inspectQuarantine(pool, id) {
   let normalized;
   try { normalized = normalizeBankEvent(event); } catch { normalized = { eventType: 'UNKNOWN', direction: 'UNKNOWN', normalizationStatus: 'INVALID_TIME' }; }
   const matches = await pool.query(`SELECT
-    (SELECT count(*)::int FROM buhguy_quarantine.inbox other WHERE other.bank_source_id=$1 AND other.id<>$2 AND (other.event_key=$5 OR other.event->'payload'=$3::jsonb)) AS inbox,
-    (SELECT count(*)::int FROM public.bank_event_observations o WHERE o.bank_source_id=$1 AND
-      ((o.payload=$3::jsonb AND o.source_event_id IS DISTINCT FROM $4) OR
-       (o.source_event_id=$4 AND o.payload<>$3::jsonb))) AS history,
+    (SELECT count(*)::int FROM buhguy_quarantine.inbox other WHERE other.id<>$2 AND
+      ((other.bank_source_id=$1 AND other.event_key=$5) OR other.event->'payload'=$3::jsonb)) AS inbox,
+    (SELECT count(*)::int FROM public.bank_event_observations o WHERE
+      ((o.payload=$3::jsonb AND (o.bank_source_id<>$1 OR o.source_event_id IS DISTINCT FROM $4)) OR
+       (o.bank_source_id=$1 AND o.source_event_id=$4 AND o.payload<>$3::jsonb))) AS history,
     (SELECT count(*)::int FROM public.bank_event_observations o WHERE o.bank_source_id=$1 AND o.source_event_id=$4 AND o.payload=$3::jsonb) AS same_event`,
   [row.bank_source_id, row.id, JSON.stringify(event.payload), event.sourceEventId, prepared.key]);
   let nearby = 0;
   if (normalized.amount && normalized.currency && normalized.occurredAt) {
     const same = await pool.query(`SELECT count(*)::int AS n FROM public.bank_transactions t
-      JOIN public.bank_event_observations o ON o.id=t.observation_id WHERE o.bank_source_id=$1
-      AND o.source_event_id IS DISTINCT FROM $2 AND t.amount=$3 AND t.currency=$4
+      JOIN public.bank_event_observations o ON o.id=t.observation_id WHERE
+      (o.bank_source_id<>$1 OR o.source_event_id IS DISTINCT FROM $2) AND t.amount=$3 AND t.currency=$4
       AND t.occurred_at BETWEEN $5::timestamptz - interval '24 hours' AND $5::timestamptz + interval '24 hours'`,
     [row.bank_source_id, event.sourceEventId, normalized.amount, normalized.currency, normalized.occurredAt]);
     nearby = same.rows[0].n;
@@ -61,7 +62,7 @@ export async function confirmQuarantinePurchase(pool, { id, digest, scopeKey, st
   const lock = await pool.connect();
   let locked = false;
   try {
-    const acquired = await lock.query("SELECT pg_try_advisory_lock(hashtextextended('buhguy-quarantine-source:' || $1::text,0)) AS ok", [first.sourceId]);
+    const acquired = await lock.query("SELECT pg_try_advisory_lock(hashtextextended('buhguy-quarantine-confirm',0)) AS ok");
     if (!acquired.rows[0].ok) throw new Error('REVIEW_BUSY');
     locked = true;
     const item = await inspectQuarantine(pool, id);
@@ -88,7 +89,7 @@ export async function confirmQuarantinePurchase(pool, { id, digest, scopeKey, st
     return { status: outcome.status, bankTransactionId: Number(txId) };
   } finally {
     let releaseError;
-    if (locked) { try { await lock.query("SELECT pg_advisory_unlock(hashtextextended('buhguy-quarantine-source:' || $1::text,0))", [first.sourceId]); } catch (error) { releaseError = error; } }
+    if (locked) { try { await lock.query("SELECT pg_advisory_unlock(hashtextextended('buhguy-quarantine-confirm',0))"); } catch (error) { releaseError = error; } }
     lock.release(releaseError);
   }
 }

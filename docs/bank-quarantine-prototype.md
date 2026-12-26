@@ -41,11 +41,13 @@ failure between these stages leaves an explicitly flagged partial observation.
 
 The operator-only local Unix-socket CLI `bin/bank-quarantine-review.js` supports
 `count`, `list [after-id]`, `inspect <id>` and `confirm <id> <scope> <start-utc>`.
-Inspect checks identical payloads in the inbox/history and nearby amount/currency
-within 24 hours; these are hints, not exhaustive duplicate detection. Confirm
+Inspect checks identical payloads across sources in the inbox/history and nearby
+amount/currency within 24 hours; these are conservative hints, not exhaustive
+duplicate detection. Identical real purchases may require extra review. Confirm
 requires an interactive terminal and typing the exact displayed ID and digest.
 One specific event is passed through the existing ingestion and single-purchase
-writer; probable matches, invalid times, unknown or non-purchase events are
+writer under a shared advisory lock for all quarantine confirmations; probable
+matches, invalid times, unknown or non-purchase events are
 blocked. A crash can leave a bank observation without a ledger or posted marker;
 `list` and `inspect` flag that condition as `partiallyIngested`; retrying the same
 ID uses existing idempotency checks. There is no bulk operation.

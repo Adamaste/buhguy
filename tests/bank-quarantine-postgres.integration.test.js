@@ -93,6 +93,11 @@ integration('isolated quarantine durably receives synthetic events without touch
     const cutoff = new Date(Date.now() - 86400000).toISOString();
     await assert.rejects(confirmQuarantinePurchase(pool, { id: item.id, digest: '0'.repeat(64), scopeKey, startAt: cutoff, guard }), /CONFIRMATION_MISMATCH/);
     await assert.rejects(confirmQuarantinePurchase(pool, { id: item.id, digest: item.digest, scopeKey, startAt: cutoff, guard: async () => { throw new Error('INSUFFICIENT_SPACE'); } }), /INSUFFICIENT_SPACE/);
+    const otherReviewer = await pool.connect();
+    try {
+      await otherReviewer.query("SELECT pg_advisory_lock(hashtextextended('buhguy-quarantine-confirm',0))");
+      await assert.rejects(confirmQuarantinePurchase(pool, { id: item.id, digest: item.digest, scopeKey, startAt: cutoff, guard }), /REVIEW_BUSY/);
+    } finally { await otherReviewer.query("SELECT pg_advisory_unlock(hashtextextended('buhguy-quarantine-confirm',0))"); otherReviewer.release(); }
     assert.deepEqual(await counts(), before);
     const confirmed = await confirmQuarantinePurchase(pool, { id: item.id, digest: item.digest, scopeKey, startAt: cutoff, guard });
     assert.equal(confirmed.status, 'PERSISTED', confirmed.reasonCode);
@@ -103,6 +108,14 @@ integration('isolated quarantine durably receives synthetic events without touch
     const other = await inspectQuarantine(pool, Number(repostId));
     assert.ok(other.probable.history > 0);
     assert.equal((await confirmQuarantinePurchase(pool, { id: other.id, digest: other.digest, scopeKey, startAt: cutoff, guard })).reasonCode, 'POSSIBLE_DUPLICATE');
+    const anotherKey = `${scopeKey}-other-source`;
+    await createBankSource(pool, { sourceKey: anotherKey, sourceType: 'ANDROID_NOTIFICATION', displayName: 'Synthetic other' });
+    const anotherCredential = await createBankDeviceCredential(pool, { sourceKey: anotherKey, displayName: 'Synthetic other' });
+    assert.equal((await post({ ...purchase, sourceKey: anotherKey, sourceEventId: 'purchase-cross-source' }, anotherCredential.token)).status, 201);
+    const crossId = (await pool.query("SELECT id FROM buhguy_quarantine.inbox WHERE event->>'sourceEventId'='purchase-cross-source'")).rows[0].id;
+    const cross = await inspectQuarantine(pool, Number(crossId));
+    assert.ok(cross.probable.history > 0);
+    assert.equal((await confirmQuarantinePurchase(pool, { id: cross.id, digest: cross.digest, scopeKey, startAt: cutoff, guard })).reasonCode, 'POSSIBLE_DUPLICATE');
     assert.ok(await pendingQuarantineCount(pool) >= 1);
     const entries = (await pool.query("SELECT count(*)::int AS n FROM ledger_entries WHERE scope_id=$1 AND derivation_rule='LEDGER_BANK_ONLY_PURCHASE_V1'", [scope.id])).rows[0].n;
     assert.equal(entries, 1);
