@@ -1,5 +1,16 @@
 # BUHGUY Current Handoff
 
+## Receipts read API candidate (2026-12-26)
+
+A separate loopback-only, authenticated read service is proposed for existing
+PostgreSQL receipts and line items; see `docs/receipts-read-api.md`. It uses the
+existing `chatgpt_accounting` receipt views and a separate peer role, and does
+not start bank ingestion, FNS, migrations or posting. The repository and the
+installed releases did not establish an existing receipt HTTP client contract;
+the new endpoints are a proposed contract, not proven UI compatibility. No
+production role, token, service, Caddy route or deployment is authorized by this
+candidate. Do not disturb the running bank-quarantine service.
+
 This document is the operational starting point for a new ChatGPT/Codex session.
 
 ## Amount/time-only receipt and bank candidate search (2026-10-30)
