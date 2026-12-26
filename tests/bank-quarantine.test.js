@@ -51,7 +51,10 @@ test('HTTP returns retry instead of success when the database or authentication 
 test('space, inode, WAL, measurement and connection failures block writes', async () => {
   const disk = (bytes, inodes = 10001n) => async () => ({ bavail: bytes, bsize: 1n, ffree: inodes });
   const pool = bytes => ({ query: async () => ({ rowCount: 1, rows: [{ bytes }] }) });
+  assert.equal(MIN_FREE_BYTES, 1536n * 1024n * 1024n);
+  assert.equal(MAX_WAL_BYTES, 256n * 1024n * 1024n);
   await createQuarantineGuard({ pool: pool('0'), readFs: disk(MIN_FREE_BYTES) })();
+  await createQuarantineGuard({ pool: pool(String(MAX_WAL_BYTES)), readFs: disk(MIN_FREE_BYTES + 1n, 10000n) })();
   await assert.rejects(createQuarantineGuard({ pool: pool('0'), readFs: disk(MIN_FREE_BYTES - 1n) })());
   await assert.rejects(createQuarantineGuard({ pool: pool('0'), readFs: disk(MIN_FREE_BYTES, 9999n) })());
   await assert.rejects(createQuarantineGuard({ pool: pool(String(MAX_WAL_BYTES + 1n)), readFs: disk(MIN_FREE_BYTES) })());

@@ -1,7 +1,7 @@
 import { statfs } from 'node:fs/promises';
 
 // Conservative operation-specific stop thresholds; no cleanup or DB stop.
-export const MIN_FREE_BYTES = 1792n * 1024n * 1024n;
+export const MIN_FREE_BYTES = 1536n * 1024n * 1024n;
 export const MIN_FREE_INODES = 10000n;
 export const MAX_WAL_BYTES = 256n * 1024n * 1024n;
 

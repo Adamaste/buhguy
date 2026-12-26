@@ -38,7 +38,7 @@ may be automated to resolve that condition.
 
 Each POST is serialized and checks free space, free inodes and WAL both before
 authentication and immediately before writing. It returns 503 on measurement,
-connection or WAL errors, less than 1792 MiB available, under 10,000 free inodes,
+connection or WAL errors, less than 1536 MiB available, under 10,000 free inodes,
 or over 256 MiB in WAL. These are conservative operation stops, not guarantees
 against rapid growth from another writer. No files are removed and PostgreSQL is
 never stopped. Deployment must first prove that `/`, PGDATA, WAL and the inbox's
@@ -125,12 +125,12 @@ test identity strategy that neither changes existing credentials nor exposes a
 test bypass to real traffic. A synthetic isolated test does not prove that the
 production endpoint can authenticate either phone.
 
-The guard requires at least 1792 MiB free, at least 10,000 free inodes and WAL at
+The guard requires at least 1536 MiB free, at least 10,000 free inodes and WAL at
 or below 256 MiB throughout intake. These are refusal thresholds, not a headroom
 guarantee. Before installation, budget the verified release, temporary transfer,
-database/WAL growth and contingency above 1792 MiB; remeasure after each step.
+database/WAL growth and contingency above 1536 MiB; remeasure after each step.
 Stop rather than enabling intake if that budget cannot be maintained. On the last
-reported 1864 MiB free the roughly 72 MiB gap is tight; remeasure live and do not
+reported 1864 MiB free the roughly 328 MiB gap is limited; remeasure live and do not
 assume room for an unbounded outbox or a full backup.
 
 The previously installed ae78 runtime manifest was checked read-only; a real
