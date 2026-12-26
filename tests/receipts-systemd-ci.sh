@@ -57,10 +57,14 @@ if [ "$ready" != 1 ]; then sudo journalctl -u buhguy-receipts-read.service -n 25
 node --input-type=module -e "import http from 'node:http'; http.createServer((q,s)=>{s.writeHead(200,{'content-type':'text/plain'});s.end(q.url==='/healthz'?'BANK_STUB_HEALTH':'BANK_STUB_ROUTE');}).listen(8787,'127.0.0.1')" >"$RUNNER_TEMP/receipts-bank-stub.log" 2>&1 & stubpid=$!
 cat > "$RUNNER_TEMP/receipts-Caddyfile" <<'EOF'
 {
+    admin off
     auto_https disable_redirects
 }
 localhost:18888 {
     tls internal
+    log {
+        output file /tmp/ci-receipts-access.log
+    }
     @health path /healthz
     handle @health {
         reverse_proxy 127.0.0.1:8787
@@ -96,6 +100,11 @@ test "$(curl --noproxy '*' --cacert "$rootcert" -sS -o /dev/null -w '%{http_code
 token=$(printf 'a%.0s' {1..64})
 curl --noproxy '*' --cacert "$rootcert" -fsS -H "Authorization: Bearer $token" https://localhost:18888/api/v1/receipts | node -e "let s='';process.stdin.on('data',x=>s+=x);process.stdin.on('end',()=>{const v=JSON.parse(s);if(v.receipts.length!==1||v.receipts[0].fns_id!=='ci-synthetic-receipt'||v.receipts[0].total_sum!=='12.34')process.exit(1)})"
 curl --noproxy '*' --cacert "$rootcert" -fsS -H "Authorization: Bearer $token" https://localhost:18888/api/v1/receipts/1/items | node -e "let s='';process.stdin.on('data',x=>s+=x);process.stdin.on('end',()=>{const v=JSON.parse(s);if(v.items.length!==1||v.items[0].name!=='SYNTHETIC ITEM')process.exit(1)})"
+test -s /tmp/ci-receipts-access.log
+grep -q '/api/v1/bank/events' /tmp/ci-receipts-access.log
+if grep -q '/api/v1/receipts' /tmp/ci-receipts-access.log || grep -q "$token" /tmp/ci-receipts-access.log; then
+  echo 'RECEIPT_REQUEST_OR_CREDENTIAL_LOGGED' >&2; exit 1
+fi
 if sudo -u buhguy_receipts_ro psql -h /var/run/postgresql -U buhguy_receipts_ro -d finance_receipt_collector -c "INSERT INTO receipts(fns_id) VALUES('forbidden')" >/dev/null 2>&1; then exit 1; fi
 sudo systemctl stop buhguy-receipts-read.service
 test "$(curl --noproxy '*' --cacert "$rootcert" -fsS https://localhost:18888/healthz)" = BANK_STUB_HEALTH
