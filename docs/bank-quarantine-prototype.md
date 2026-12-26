@@ -33,7 +33,8 @@ or over 256 MiB in WAL. These are conservative operation stops, not guarantees
 against rapid growth from another writer. No files are removed and PostgreSQL is
 never stopped. Deployment must first prove that `/`, PGDATA, WAL and the inbox's
 tablespace are on the same filesystem; the runtime guard checks `/` and cannot
-itself prove that mapping. A stopped service, Caddy outage or rapid disk change can
+itself prove that mapping. The proposed inbox uses `pg_default`; recheck the
+actual tablespace after any schema change. A stopped service, Caddy outage or rapid disk change can
 still affect delivery. Health is liveness only and does not promise intake works.
 
 The operator-only local Unix-socket CLI `bin/bank-quarantine-review.js` supports
@@ -45,6 +46,10 @@ One specific event is passed through the existing ingestion and single-purchase
 writer; probable matches, invalid times, unknown or non-purchase events are
 blocked. A crash can leave a bank observation without a ledger or posted marker;
 retrying the same ID uses existing idempotency checks. There is no bulk operation.
+An incomplete confirmation may leave a normalized bank transaction that existing
+catch-up paths could later pick up. Keep bank/FNS and catch-up isolated until any
+such incomplete operation has been resolved and the entire accounting path has
+been reviewed. These checks do not prove safety against a concurrent external writer.
 Do not run confirmation on production without separate approval and a writer/
 concurrency review. Operator output can contain private financial information;
 never redirect it to shared logs, chats or GitHub.
