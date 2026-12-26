@@ -25,6 +25,12 @@ integration('isolated quarantine durably receives synthetic events without touch
     const two = await createBankDeviceCredential(pool, { sourceKey, displayName: 'Synthetic 2' });
     await pool.query(await fs.readFile(new URL('../deploy/inplace/quarantine-role.sql', import.meta.url), 'utf8'));
     const url = new URL(process.env.TEST_DATABASE_URL); url.username = 'buhguy_quarantine';
+    // Docker CI uses password auth; local synthetic clusters may use trust.
+    // The test password is read from the test-only URL and is never logged.
+    if (url.password) {
+      const literal = (await pool.query('SELECT quote_literal($1) AS value', [decodeURIComponent(url.password)])).rows[0].value;
+      await pool.query(`ALTER ROLE buhguy_quarantine PASSWORD ${literal}`);
+    }
     restricted = new pg.Pool({ connectionString: url.toString() });
     await assertQuarantineRole(restricted);
     await pool.query('GRANT INSERT ON public.bank_transactions TO buhguy_quarantine');

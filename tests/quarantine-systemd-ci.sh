@@ -53,14 +53,22 @@ for attempt in {1..20}; do
   sleep 1
 done
 test "$ready" = 1
+echo CI_QUARANTINE_HEALTH_READY
 token="bg1.synthetic-key.$(printf 'a%.0s' {1..43})"
 body='{"sourceKey":"ci-synthetic","sourceEventId":"ci-event","observedAt":"unknown","eventTime":null,"payload":{"text":"synthetic"}}'
 code=$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data "$body" http://127.0.0.1:8787/api/v1/bank/events)
 test "$code" = 201
 test "$(sudo -u postgres psql -XAt -d finance_receipt_collector -c 'SELECT count(*) FROM buhguy_quarantine.inbox')" = 1
+echo CI_QUARANTINE_PERSISTED
 sudo systemctl stop buhguy-bank-quarantine.service
 sudo systemctl start buhguy-http-maintenance.service
 systemctl is-active --quiet buhguy-http-maintenance.service
+ready=0
+for attempt in {1..20}; do
+  if curl --noproxy '*' -fsS http://127.0.0.1:8787/healthz >/dev/null; then ready=1; break; fi
+  sleep 1
+done
+test "$ready" = 1
 code=$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' -X POST -d 'synthetic' http://127.0.0.1:8787/api/v1/bank/events)
 test "$code" = 503
 test "$(sudo -u postgres psql -XAt -d finance_receipt_collector -c 'SELECT count(*) FROM buhguy_quarantine.inbox')" = 1
