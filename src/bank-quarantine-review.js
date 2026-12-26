@@ -11,9 +11,11 @@ export async function pendingQuarantineCount(pool) {
 
 export async function listPendingQuarantine(pool, afterId = 0) {
   if (!Number.isSafeInteger(Number(afterId)) || Number(afterId) < 0) throw new Error('INVALID_CURSOR');
-  const result = await pool.query(`SELECT id,received_at FROM buhguy_quarantine.inbox
-    WHERE posted_at IS NULL AND id>$1 ORDER BY id LIMIT 100`, [afterId]);
-  return result.rows.map(row => ({ id: Number(row.id), receivedAt: row.received_at }));
+  const result = await pool.query(`SELECT i.id,i.received_at,EXISTS (
+      SELECT 1 FROM public.bank_event_observations o WHERE o.bank_source_id=i.bank_source_id
+      AND o.source_event_id=i.event->>'sourceEventId' AND o.payload=i.event->'payload') AS partially_ingested
+    FROM buhguy_quarantine.inbox i WHERE i.posted_at IS NULL AND i.id>$1 ORDER BY i.id LIMIT 100`, [afterId]);
+  return result.rows.map(row => ({ id: Number(row.id), receivedAt: row.received_at, partiallyIngested: row.partially_ingested }));
 }
 
 export async function inspectQuarantine(pool, id) {
@@ -30,7 +32,8 @@ export async function inspectQuarantine(pool, id) {
     (SELECT count(*)::int FROM buhguy_quarantine.inbox other WHERE other.bank_source_id=$1 AND other.id<>$2 AND (other.event_key=$5 OR other.event->'payload'=$3::jsonb)) AS inbox,
     (SELECT count(*)::int FROM public.bank_event_observations o WHERE o.bank_source_id=$1 AND
       ((o.payload=$3::jsonb AND o.source_event_id IS DISTINCT FROM $4) OR
-       (o.source_event_id=$4 AND o.payload<>$3::jsonb))) AS history`,
+       (o.source_event_id=$4 AND o.payload<>$3::jsonb))) AS history,
+    (SELECT count(*)::int FROM public.bank_event_observations o WHERE o.bank_source_id=$1 AND o.source_event_id=$4 AND o.payload=$3::jsonb) AS same_event`,
   [row.bank_source_id, row.id, JSON.stringify(event.payload), event.sourceEventId, prepared.key]);
   let nearby = 0;
   if (normalized.amount && normalized.currency && normalized.occurredAt) {
@@ -42,7 +45,8 @@ export async function inspectQuarantine(pool, id) {
     nearby = same.rows[0].n;
   }
   return { id: Number(row.id), digest: prepared.digest, sourceId: Number(row.bank_source_id), event,
-    alreadyPosted: row.posted_at !== null, normalized, probable: { inbox: matches.rows[0].inbox, history: matches.rows[0].history, nearby } };
+    alreadyPosted: row.posted_at !== null, partiallyIngested: row.posted_at === null && matches.rows[0].same_event > 0,
+    normalized, probable: { inbox: matches.rows[0].inbox, history: matches.rows[0].history, nearby } };
 }
 
 // Only an explicit single-ID confirmation can call this function. Existing

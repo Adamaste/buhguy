@@ -17,7 +17,7 @@ try {
     const item = await inspectQuarantine(pool, id);
     // Display locally to the operator; never redirect to shared logs.
     console.log(JSON.stringify({ id: item.id, digest: item.digest, alreadyPosted: item.alreadyPosted,
-      eventTime: item.event.eventTime, normalized: item.normalized, probable: item.probable }));
+      partiallyIngested: item.partiallyIngested, eventTime: item.event.eventTime, normalized: item.normalized, probable: item.probable }));
     if (action === 'confirm') {
       const expected = `POST ${item.id} ${item.digest}`;
       const rl = createInterface({ input: process.stdin, output: process.stdout });

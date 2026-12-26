@@ -6,8 +6,8 @@ import { assertDisposableLocalTestDatabase } from '../scripts/assert-disposable-
 import { createBankQuarantineServer } from '../src/bank-quarantine-http.js';
 import { createQuarantineGuard, MIN_FREE_BYTES } from '../src/bank-quarantine-guard.js';
 import { assertQuarantineRole } from '../src/bank-quarantine-role.js';
-import { pendingQuarantineCount, inspectQuarantine, confirmQuarantinePurchase } from '../src/bank-quarantine-review.js';
-import { createBankSource } from '../src/bank-ingestion.js';
+import { pendingQuarantineCount, listPendingQuarantine, inspectQuarantine, confirmQuarantinePurchase } from '../src/bank-quarantine-review.js';
+import { createBankSource, ingestBankEvent } from '../src/bank-ingestion.js';
 import { createBankDeviceCredential } from '../src/bank-device-auth.js';
 import { migrate } from '../src/database.js';
 
@@ -105,6 +105,15 @@ integration('isolated quarantine durably receives synthetic events without touch
     assert.ok(await pendingQuarantineCount(pool) >= 1);
     const entries = (await pool.query("SELECT count(*)::int AS n FROM ledger_entries WHERE scope_id=$1 AND derivation_rule='LEDGER_BANK_ONLY_PURCHASE_V1'", [scope.id])).rows[0].n;
     assert.equal(entries, 1);
+    const interrupted = { ...purchase, sourceEventId: 'purchase-interrupted', payload: { title: 'Synthetic two', description: 'Покупка на 72.40 RUB ТЕСТМАРКЕТ' } };
+    assert.equal((await post(interrupted, credential.token)).status, 201);
+    const interruptedId = Number((await pool.query("SELECT id FROM buhguy_quarantine.inbox WHERE event->>'sourceEventId'='purchase-interrupted'")).rows[0].id);
+    assert.equal((await ingestBankEvent(pool, interrupted)).status, 'created');
+    const partial = await inspectQuarantine(pool, interruptedId);
+    assert.equal(partial.partiallyIngested, true);
+    assert.equal((await listPendingQuarantine(pool)).find(row => row.id === interruptedId).partiallyIngested, true);
+    assert.equal((await confirmQuarantinePurchase(pool, { id: partial.id, digest: partial.digest, scopeKey, startAt: cutoff })).status, 'PERSISTED');
+    assert.equal((await inspectQuarantine(pool, interruptedId)).alreadyPosted, true);
   } finally {
     if (server) await new Promise(resolve => server.close(resolve));
     if (restricted) await restricted.end();

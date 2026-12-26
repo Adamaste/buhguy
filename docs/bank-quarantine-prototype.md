@@ -45,7 +45,10 @@ requires an interactive terminal and typing the exact displayed ID and digest.
 One specific event is passed through the existing ingestion and single-purchase
 writer; probable matches, invalid times, unknown or non-purchase events are
 blocked. A crash can leave a bank observation without a ledger or posted marker;
-retrying the same ID uses existing idempotency checks. There is no bulk operation.
+`list` and `inspect` flag that condition as `partiallyIngested`; retrying the same
+ID uses existing idempotency checks. There is no bulk operation.
+The current CLI does not supply the additional Alfa-specific cutoff; the existing
+writer blocks such events rather than assuming they are eligible.
 An incomplete confirmation may leave a normalized bank transaction that existing
 catch-up paths could later pick up. Keep bank/FNS and catch-up isolated until any
 such incomplete operation has been resolved and the entire accounting path has
