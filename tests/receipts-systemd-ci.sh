@@ -56,6 +56,9 @@ done
 if [ "$ready" != 1 ]; then sudo journalctl -u buhguy-receipts-read.service -n 25 --no-pager; exit 1; fi
 node --input-type=module -e "import http from 'node:http'; http.createServer((q,s)=>{s.writeHead(200,{'content-type':'text/plain'});s.end(q.url==='/healthz'?'BANK_STUB_HEALTH':'BANK_STUB_ROUTE');}).listen(8787,'127.0.0.1')" >"$RUNNER_TEMP/receipts-bank-stub.log" 2>&1 & stubpid=$!
 cat > "$RUNNER_TEMP/receipts-Caddyfile" <<'EOF'
+{
+    auto_https disable_redirects
+}
 localhost:18888 {
     tls internal
     @health path /healthz
@@ -82,7 +85,12 @@ for attempt in {1..20}; do
   if test -s "$rootcert" && curl --noproxy '*' --cacert "$rootcert" -fsS https://localhost:18888/healthz 2>/dev/null | grep -q '^BANK_STUB_HEALTH$'; then ready=1; break; fi
   sleep 1
 done
-test "$ready" = 1
+if [ "$ready" != 1 ]; then
+  echo 'CADDY_SYNTHETIC_HTTPS_NOT_READY' >&2
+  if [ -f "$RUNNER_TEMP/receipts-caddy.log" ]; then tail -n 40 "$RUNNER_TEMP/receipts-caddy.log" >&2; fi
+  if [ -d "$XDG_DATA_HOME" ]; then find "$XDG_DATA_HOME" -maxdepth 6 -type f -name '*.crt' -print >&2; fi
+  exit 1
+fi
 test "$(curl --noproxy '*' --cacert "$rootcert" -fsS -X POST https://localhost:18888/api/v1/bank/events)" = BANK_STUB_ROUTE
 test "$(curl --noproxy '*' --cacert "$rootcert" -sS -o /dev/null -w '%{http_code}' https://localhost:18888/api/v1/receipts)" = 401
 token=$(printf 'a%.0s' {1..64})
