@@ -19,25 +19,30 @@ function readBody(req) {
 }
 
 // Prototype has no timers, normalization, event processing, reconciliation or ledger writer.
-export function createBankQuarantineServer({ pool, authenticate = authenticateBankDevice } = {}) {
-  if (!pool) throw new Error('pool required');
+export function createBankQuarantineServer({ pool, guard, authenticate = (p, token) => authenticateBankDevice(p, token, { updateLastUsed: false }) } = {}) {
+  if (!pool || typeof guard !== 'function') throw new Error('pool and disk guard required');
+  let busy = false;
   const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && req.url === '/healthz') return send(res, 200, { status: 'ok', mode: 'quarantine' });
     if (req.method !== 'POST' || req.url !== '/api/v1/bank/events') return send(res, 404, { status: 'not_found' });
+    if (busy) return send(res, 503, { status: 'unavailable', code: 'QUARANTINE_RETRY' });
+    busy = true;
     try {
+      await guard();
       if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) throw new Error('content type');
       const header = req.headers.authorization || '';
       const token = /^Bearer\s+\S+$/.test(header) ? header.slice(header.indexOf(' ') + 1) : null;
       const auth = await authenticate(pool, token);
       const body = JSON.parse(await readBody(req));
       const event = prepareQuarantineEvent(body, auth);
+      await guard();
       const result = await persistQuarantineEvent(pool, event);
       return send(res, result.status === 'created' ? 201 : 200, result);
     } catch {
       // Validation, authentication, conflicts, storage and uncertain commits all
       // remain retryable; never log tokens, payloads, or database exceptions.
       if (!res.headersSent && !res.destroyed) send(res, 503, { status: 'unavailable', code: 'QUARANTINE_RETRY' });
-    }
+    } finally { busy = false; }
   });
   // Idle clients must see a network failure (retry), not a 408 (permanent rejection
   // in some Android versions). No financial service is restarted on timeout.

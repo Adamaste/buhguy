@@ -1,8 +1,8 @@
 # Bank quarantine prototype: preparation only
 
-This is not a production deployment instruction. It extends Draft PR #202 without
-changing its maintenance endpoint. There is deliberately no automatically started
-service, migration registration, production configuration or promotion/replay job.
+This is a candidate for review, not permission to deploy. It extends Draft PR #202
+without changing its maintenance endpoint. It contains a separate systemd unit,
+but no automatic migration or bulk replay/catch-up job.
 
 ## Behavior
 
@@ -10,8 +10,7 @@ The separate HTTP handler authenticates the existing device credential and store
 the received event, including absent or untrusted event time, in a private schema.
 It does not insert observations, bank transactions, business events or postings,
 and does not run reconciliation or FNS. Its database role must lack write rights to
-those tables. Authentication updates only credential `last_used_at` as in the
-existing implementation. The API acknowledges `created` or `duplicate` only after
+those tables. Quarantine authentication does not update `last_used_at`. The API acknowledges `created` or `duplicate` only after
 a successful transaction COMMIT with local synchronous WAL flush. PostgreSQL does
 not provide an independent external backup; loss of this server can still lose an
 acknowledged event. A lost or ambiguous commit is retried and a stable event ID is
@@ -25,6 +24,29 @@ It must not be applied to production without separate approval. It has no automa
 retention or deletion. The application role in the synthetic test can access the
 inbox and authenticate devices but is denied insertion into financial tables.
 
+Each POST is serialized and checks free space, free inodes and WAL both before
+authentication and immediately before writing. It returns 503 on measurement,
+connection or WAL errors, less than 1792 MiB available, under 10,000 free inodes,
+or over 256 MiB in WAL. These are conservative operation stops, not guarantees
+against rapid growth from another writer. No files are removed and PostgreSQL is
+never stopped. Deployment must first prove that `/`, PGDATA, WAL and the inbox's
+tablespace are on the same filesystem; the runtime guard checks `/` and cannot
+itself prove that mapping. A stopped service, Caddy outage or rapid disk change can
+still affect delivery. Health is liveness only and does not promise intake works.
+
+The operator-only local Unix-socket CLI `bin/bank-quarantine-review.js` supports
+`count`, `list [after-id]`, `inspect <id>` and `confirm <id> <scope> <start-utc>`.
+Inspect checks identical payloads in the inbox/history and nearby amount/currency
+within 24 hours; these are hints, not exhaustive duplicate detection. Confirm
+requires an interactive terminal and typing the exact displayed ID and digest.
+One specific event is passed through the existing ingestion and single-purchase
+writer; probable matches, invalid times, unknown or non-purchase events are
+blocked. A crash can leave a bank observation without a ledger or posted marker;
+retrying the same ID uses existing idempotency checks. There is no bulk operation.
+Do not run confirmation on production without separate approval and a writer/
+concurrency review. Operator output can contain private financial information;
+never redirect it to shared logs, chats or GitHub.
+
 ## Before any production decision
 
 - Confirm phone versions, pending queue sizes, actual retry behavior, Caddy request
@@ -33,12 +55,12 @@ inbox and authenticate devices but is denied insertion into financial tables.
 - Obtain a fresh full externally verified backup, or explicitly agree how its
   absence affects the deployment risk. Establish a disk-capacity stop policy.
 - Independently review schema/role ownership and least privilege, credentials,
-  transport, timeout handling, monitoring of unprocessed rows, resource limits,
+  transport, timeout handling, the unprocessed inbox, resource limits,
   and preservation of existing isolation. The synthetic test is not a VPS test.
-- Build and test a standalone managed process and its startup/restart/rollback;
-  verify the exact artifact and production dependencies. Do not remove the marker
+- Verify successful CI of the standalone managed process and its rollback,
+  the exact artifact and production dependencies. Do not remove the marker
   or alter the bank/FNS units as part of this prototype.
-- Design and test a separate, explicitly approved review/promotion workflow;
+- Independently review and authorize the one-event confirmation workflow;
   no automatic conversion from inbox to expenses exists here. Handle duplicate
   identities with changed content without losing the client queue. A timestamp
   cutoff alone cannot prove that a republished event represents a new purchase.
@@ -57,8 +79,8 @@ inbox and authenticate devices but is denied insertion into financial tables.
    the database schema/role changes and the intended intake behavior.
 3. If approved, install the candidate and a dedicated least-privilege role and
    separate inbox schema, without activating existing bank/FNS services. Check
-   the actual role cannot modify any accounting tables, and configure a proven
-   operation-specific disk guard. This prototype does not implement these steps.
+   the actual role cannot modify any accounting tables. Verify filesystem mapping
+   and the operation-specific disk guard before routing any phone traffic.
 4. Only after explicit permission, enable the separately managed inbox and perform
    a bounded delivery test; verify persisted data before any acknowledgement,
    both phone credentials, lack of financial writes and resource headroom. Unknown

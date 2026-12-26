@@ -1,0 +1,25 @@
+[Unit]
+Description=Buhguy bank quarantine (no financial processing)
+After=postgresql@18-main.service
+ConditionPathExists=/etc/buhguy/maintenance.lock
+
+[Service]
+Type=simple
+User=buhguy_quarantine
+Group=buhguy_quarantine
+WorkingDirectory=/opt/accountant/bank-quarantine-current
+ExecStart=/usr/bin/node /opt/accountant/bank-quarantine-current/bin/bank-quarantine-server.js
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=20s
+MemoryMax=256M
+TasksMax=32
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UnsetEnvironment=PGPASSWORD PGPASSFILE PGHOST PGHOSTADDR PGPORT PGDATABASE PGUSER PGOPTIONS
+
+[Install]
+WantedBy=multi-user.target

@@ -4,6 +4,9 @@ import fs from 'node:fs/promises';
 import pg from 'pg';
 import { assertDisposableLocalTestDatabase } from '../scripts/assert-disposable-local-test-database.js';
 import { createBankQuarantineServer } from '../src/bank-quarantine-http.js';
+import { createQuarantineGuard, MIN_FREE_BYTES } from '../src/bank-quarantine-guard.js';
+import { assertQuarantineRole } from '../src/bank-quarantine-role.js';
+import { pendingQuarantineCount, inspectQuarantine, confirmQuarantinePurchase } from '../src/bank-quarantine-review.js';
 import { createBankSource } from '../src/bank-ingestion.js';
 import { createBankDeviceCredential } from '../src/bank-device-auth.js';
 import { migrate } from '../src/database.js';
@@ -20,20 +23,22 @@ integration('isolated quarantine durably receives synthetic events without touch
     await createBankSource(pool, { sourceKey, sourceType: 'ANDROID_NOTIFICATION', displayName: 'Synthetic' });
     const one = await createBankDeviceCredential(pool, { sourceKey, displayName: 'Synthetic 1' });
     const two = await createBankDeviceCredential(pool, { sourceKey, displayName: 'Synthetic 2' });
-    await pool.query(`CREATE ROLE quarantine_synthetic LOGIN;
-      GRANT USAGE ON SCHEMA public, buhguy_quarantine TO quarantine_synthetic;
-      GRANT SELECT (id,secret_hash,enabled,revoked_at,credential_key,bank_source_id), UPDATE(last_used_at) ON public.bank_device_credentials TO quarantine_synthetic;
-      GRANT SELECT (id,source_key,enabled) ON public.bank_sources TO quarantine_synthetic;
-      GRANT SELECT, INSERT ON buhguy_quarantine.inbox TO quarantine_synthetic;
-      GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA buhguy_quarantine TO quarantine_synthetic`);
-    const url = new URL(process.env.TEST_DATABASE_URL); url.username = 'quarantine_synthetic';
+    await pool.query(await fs.readFile(new URL('../deploy/inplace/quarantine-role.sql', import.meta.url), 'utf8'));
+    const url = new URL(process.env.TEST_DATABASE_URL); url.username = 'buhguy_quarantine';
     restricted = new pg.Pool({ connectionString: url.toString() });
+    await assertQuarantineRole(restricted);
+    await pool.query('GRANT INSERT ON public.bank_transactions TO buhguy_quarantine');
+    await assert.rejects(assertQuarantineRole(restricted), /ROLE_WRITES_PUBLIC/);
+    await pool.query('REVOKE INSERT ON public.bank_transactions FROM buhguy_quarantine');
+    await assertQuarantineRole(restricted);
     await assert.rejects(restricted.query('INSERT INTO public.bank_transactions DEFAULT VALUES'), error => error.code === '42501');
+    await assert.rejects(restricted.query('UPDATE public.bank_device_credentials SET last_used_at=now()'), error => error.code === '42501');
     const counts = async () => (await pool.query(`SELECT (SELECT count(*) FROM bank_event_observations) observations,
       (SELECT count(*) FROM bank_transactions) transactions, (SELECT count(*) FROM business_events) events,
       (SELECT count(*) FROM ledger_entries) entries, (SELECT count(*) FROM ledger_postings) postings`)).rows[0];
     const before = await counts();
-    server = createBankQuarantineServer({ pool: restricted });
+    const guard = createQuarantineGuard({ pool: restricted, readFs: async () => ({ bavail: MIN_FREE_BYTES, bsize: 1n, ffree: 10001n }) });
+    server = createBankQuarantineServer({ pool: restricted, guard });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const base = `http://127.0.0.1:${server.address().port}/api/v1/bank/events`;
     const event = { sourceKey, sourceEventId: 'synthetic-old', observedAt: 'untrusted', eventTime: null, payload: { text: 'synthetic only' } };
@@ -44,11 +49,49 @@ integration('isolated quarantine durably receives synthetic events without touch
     response = await post({ ...event, sourceEventId: 'synthetic-repost' }, one.token); assert.equal(response.status, 201);
     response = await post({ ...event, sourceEventId: 'unauthorized' }, 'invalid'); assert.equal(response.status, 503);
     const parallel = await Promise.all([post({ ...event, sourceEventId: 'simultaneous' }, one.token), post({ ...event, sourceEventId: 'simultaneous' }, two.token)]);
-    assert.deepEqual(parallel.map(item => item.status).sort(), [200, 201]);
+    assert.deepEqual(parallel.map(item => item.status).sort(), [201, 503]);
+    response = await post({ ...event, sourceEventId: 'simultaneous' }, two.token); assert.equal(response.status, 200);
     const inbox = await pool.query('SELECT event FROM buhguy_quarantine.inbox ORDER BY id');
     assert.equal(inbox.rowCount, 3);
     assert.equal(inbox.rows[0].event.observedAt, 'untrusted');
     assert.deepEqual(await counts(), before);
+
+    // One explicit synthetic confirmation; a repost with another ID must not
+    // create a second expense, even though its original timestamp can change.
+    await pool.query(await fs.readFile(new URL('../db/analytics/011_canonical_spending_analytics_v1.sql', import.meta.url), 'utf8'));
+    const scopeKey = `synthetic-review-${process.pid}`;
+    const scope = (await pool.query('INSERT INTO accounting_scopes(scope_key,label) VALUES($1,$2) RETURNING id', [scopeKey, 'Synthetic'])).rows[0];
+    const person = (await pool.query('INSERT INTO persons(scope_id,person_key,display_name) VALUES($1,$2,$3) RETURNING id', [scope.id, scopeKey, 'Synthetic'])).rows[0];
+    const account = (await pool.query("INSERT INTO financial_accounts(scope_id,institution,provider,display_name,currency) VALUES($1,'com.yandex.bank','com.yandex.bank','Synthetic','RUB') RETURNING id", [scope.id])).rows[0];
+    await pool.query("INSERT INTO financial_account_person_relations(financial_account_id,person_id,relation_type,provenance,reason) VALUES($1,$2,'OWNER','USER_CONFIRMED','synthetic')", [account.id, person.id]);
+    const reviewKey = `${scopeKey}-source`;
+    const source = await createBankSource(pool, { sourceKey: reviewKey, sourceType: 'ANDROID_NOTIFICATION', displayName: 'Synthetic' });
+    await pool.query("INSERT INTO bank_source_person(bank_source_id,person_id,relation_type) VALUES($1,$2,'OWNER')", [source.id, person.id]);
+    await pool.query("INSERT INTO bank_source_provider_account_bindings(bank_source_id,provider,financial_account_id,provenance,reason) VALUES($1,'com.yandex.bank',$2,'USER_CONFIRMED_SOURCE_PROVIDER_ACCOUNT','synthetic')", [source.id, account.id]);
+    const credential = await createBankDeviceCredential(pool, { sourceKey: reviewKey, displayName: 'Synthetic 3' });
+    const ts = new Date(Date.now() - 60000).toISOString();
+    const purchase = { sourceKey: reviewKey, sourceEventId: 'purchase-original', observedAt: ts, eventTime: ts,
+      payload: { title: 'Synthetic merchant', description: 'Покупка на 123.50 RUB ТЕСТМАРКЕТ' },
+      ingestionMetadata: { adapter: 'android-notification', provider: 'com.yandex.bank', sourcePackage: 'com.yandex.bank', schemaVersion: '1' } };
+    const posted = await post(purchase, credential.token); assert.equal(posted.status, 201);
+    const row = (await pool.query("SELECT id FROM buhguy_quarantine.inbox WHERE event->>'sourceEventId'='purchase-original'")).rows[0];
+    const item = await inspectQuarantine(pool, Number(row.id));
+    assert.equal(item.probable.history + item.probable.inbox + item.probable.nearby, 0);
+    const cutoff = new Date(Date.now() - 86400000).toISOString();
+    await assert.rejects(confirmQuarantinePurchase(pool, { id: item.id, digest: '0'.repeat(64), scopeKey, startAt: cutoff }), /CONFIRMATION_MISMATCH/);
+    assert.deepEqual(await counts(), before);
+    const confirmed = await confirmQuarantinePurchase(pool, { id: item.id, digest: item.digest, scopeKey, startAt: cutoff });
+    assert.equal(confirmed.status, 'PERSISTED', confirmed.reasonCode);
+    assert.equal((await confirmQuarantinePurchase(pool, { id: item.id, digest: item.digest, scopeKey, startAt: cutoff })).status, 'ALREADY_POSTED');
+    const repost = await post({ ...purchase, sourceEventId: 'purchase-reposted', eventTime: new Date().toISOString() }, credential.token);
+    assert.equal(repost.status, 201);
+    const repostId = (await pool.query("SELECT id FROM buhguy_quarantine.inbox WHERE event->>'sourceEventId'='purchase-reposted'")).rows[0].id;
+    const other = await inspectQuarantine(pool, Number(repostId));
+    assert.ok(other.probable.history > 0);
+    assert.equal((await confirmQuarantinePurchase(pool, { id: other.id, digest: other.digest, scopeKey, startAt: cutoff })).reasonCode, 'POSSIBLE_DUPLICATE');
+    assert.ok(await pendingQuarantineCount(pool) >= 1);
+    const entries = (await pool.query("SELECT count(*)::int AS n FROM ledger_entries WHERE scope_id=$1 AND derivation_rule='LEDGER_BANK_ONLY_PURCHASE_V1'", [scope.id])).rows[0].n;
+    assert.equal(entries, 1);
   } finally {
     if (server) await new Promise(resolve => server.close(resolve));
     if (restricted) await restricted.end();

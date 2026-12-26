@@ -9,6 +9,9 @@ CREATE TABLE buhguy_quarantine.inbox (
   event_sha256 CHAR(64) NOT NULL,
   event JSONB NOT NULL,
   received_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+  posted_at TIMESTAMPTZ,
+  posted_bank_transaction_id BIGINT REFERENCES public.bank_transactions(id) ON DELETE RESTRICT,
+  CHECK ((posted_at IS NULL) = (posted_bank_transaction_id IS NULL)),
   UNIQUE (bank_source_id, event_key)
 );
 REVOKE ALL ON ALL TABLES IN SCHEMA buhguy_quarantine FROM PUBLIC;

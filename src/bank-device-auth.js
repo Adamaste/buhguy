@@ -44,14 +44,14 @@ export async function createBankDeviceCredential(pool, { sourceKey, displayName 
   return { ...result.rows[0], token };
 }
 
-export async function authenticateBankDevice(pool, token) {
+export async function authenticateBankDevice(pool, token, { updateLastUsed = true } = {}) {
   const parsed = parseDeviceToken(token);
   if (!parsed) return { ok: false };
   const result = await pool.query(`SELECT c.id,c.secret_hash,c.enabled,c.revoked_at,s.id AS bank_source_id,s.source_key,s.enabled AS source_enabled
     FROM bank_device_credentials c JOIN bank_sources s ON s.id=c.bank_source_id WHERE c.credential_key=$1`, [parsed.credentialKey]);
   const row = result.rows[0];
   if (!row || !row.enabled || row.revoked_at || !row.source_enabled || !sameHash(row.secret_hash, hashSecret(parsed.secret))) return { ok: false };
-  await pool.query('UPDATE bank_device_credentials SET last_used_at=NOW() WHERE id=$1', [row.id]);
+  if (updateLastUsed) await pool.query('UPDATE bank_device_credentials SET last_used_at=NOW() WHERE id=$1', [row.id]);
   return { ok: true, credentialId: Number(row.id), bankSourceId: Number(row.bank_source_id), sourceKey: row.source_key };
 }
 
