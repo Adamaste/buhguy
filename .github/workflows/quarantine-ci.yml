@@ -32,7 +32,7 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: node --test tests/bank-quarantine.test.js tests/bank-ingestion-http.test.js tests/api-maintenance-server.test.js
+      - run: node --test tests/bank-quarantine.test.js tests/bank-device-auth.test.js tests/bank-ingestion-http.test.js tests/api-maintenance-server.test.js
       - run: node --test --test-concurrency=1 tests/bank-quarantine-postgres.integration.test.js
   systemd-release:
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/bank-quarantine-20261226' }}

@@ -44,11 +44,15 @@ export async function createBankDeviceCredential(pool, { sourceKey, displayName 
   return { ...result.rows[0], token };
 }
 
-export async function authenticateBankDevice(pool, token, { updateLastUsed = true } = {}) {
+export async function authenticateBankDevice(pool, token, { updateLastUsed = true, quarantineView = false } = {}) {
+  if (quarantineView && updateLastUsed) throw new Error('quarantine authentication must be read only');
   const parsed = parseDeviceToken(token);
   if (!parsed) return { ok: false };
-  const result = await pool.query(`SELECT c.id,c.secret_hash,c.enabled,c.revoked_at,s.id AS bank_source_id,s.source_key,s.enabled AS source_enabled
-    FROM bank_device_credentials c JOIN bank_sources s ON s.id=c.bank_source_id WHERE c.credential_key=$1`, [parsed.credentialKey]);
+  const result = await pool.query(quarantineView
+    ? `SELECT id,secret_hash,enabled,revoked_at,bank_source_id,source_key,source_enabled
+       FROM buhguy_quarantine.device_auth WHERE credential_key=$1`
+    : `SELECT c.id,c.secret_hash,c.enabled,c.revoked_at,s.id AS bank_source_id,s.source_key,s.enabled AS source_enabled
+       FROM bank_device_credentials c JOIN bank_sources s ON s.id=c.bank_source_id WHERE c.credential_key=$1`, [parsed.credentialKey]);
   const row = result.rows[0];
   if (!row || !row.enabled || row.revoked_at || !row.source_enabled || !sameHash(row.secret_hash, hashSecret(parsed.secret))) return { ok: false };
   if (updateLastUsed) await pool.query('UPDATE bank_device_credentials SET last_used_at=NOW() WHERE id=$1', [row.id]);

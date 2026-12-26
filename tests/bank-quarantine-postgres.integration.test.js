@@ -8,22 +8,68 @@ import { createQuarantineGuard, MIN_FREE_BYTES } from '../src/bank-quarantine-gu
 import { assertQuarantineRole } from '../src/bank-quarantine-role.js';
 import { pendingQuarantineCount, listPendingQuarantine, inspectQuarantine, confirmQuarantinePurchase } from '../src/bank-quarantine-review.js';
 import { createBankSource, ingestBankEvent } from '../src/bank-ingestion.js';
-import { createBankDeviceCredential } from '../src/bank-device-auth.js';
+import { authenticateBankDevice, createBankDeviceCredential } from '../src/bank-device-auth.js';
 import { migrate } from '../src/database.js';
 
 const integration = process.env.TEST_DATABASE_URL ? test : test.skip;
+
+// Capture every existing public relation's definition, privileges, triggers and
+// synthetic table rows. In particular this detects RI triggers on referenced tables.
+async function snapshotPublic(pool) {
+  const relations = (await pool.query(`SELECT c.oid::int, c.relname, c.relkind, c.relowner::int, c.relacl::text,
+      c.reloptions, c.relrowsecurity, c.relforcerowsecurity, c.relreplident,
+      CASE WHEN c.relkind IN ('v','m') THEN pg_get_viewdef(c.oid, true) END AS viewdef
+    FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f') ORDER BY c.oid`)).rows;
+  const attributes = (await pool.query(`SELECT a.attrelid::int, a.attnum, a.attname, a.atttypid::int,
+      a.atttypmod, a.attnotnull, a.attidentity, a.attgenerated, a.attacl::text,
+      pg_get_expr(d.adbin,d.adrelid) AS default_expr
+    FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+    LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+    WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f') AND a.attnum>0 AND NOT a.attisdropped
+    ORDER BY a.attrelid,a.attnum`)).rows;
+  const triggers = (await pool.query(`SELECT t.tgrelid::int,t.tgname,t.tgenabled,t.tgisinternal,
+      pg_get_triggerdef(t.oid,true) AS definition FROM pg_trigger t
+    JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE n.nspname='public' ORDER BY t.tgrelid,t.tgname`)).rows;
+  const constraints = (await pool.query(`SELECT x.conrelid::int,x.conname,x.contype,pg_get_constraintdef(x.oid,true) AS definition
+    FROM pg_constraint x JOIN pg_class c ON c.oid=x.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE n.nspname='public' ORDER BY x.conrelid,x.conname`)).rows;
+  const indexes = (await pool.query(`SELECT i.indrelid::int,i.indexrelid::int,pg_get_indexdef(i.indexrelid) AS definition
+    FROM pg_index i JOIN pg_class c ON c.oid=i.indrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE n.nspname='public' ORDER BY i.indrelid,i.indexrelid`)).rows;
+  const policies = (await pool.query(`SELECT p.polrelid::int,p.polname,p.polcmd,p.polpermissive,p.polroles,
+      pg_get_expr(p.polqual,p.polrelid) AS qual,pg_get_expr(p.polwithcheck,p.polrelid) AS withcheck
+    FROM pg_policy p JOIN pg_class c ON c.oid=p.polrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE n.nspname='public' ORDER BY p.polrelid,p.polname`)).rows;
+  const data = [];
+  for (const relation of relations.filter(r => r.relkind === 'r' || r.relkind === 'p')) {
+    const table = `public.${pg.escapeIdentifier(relation.relname)}`;
+    const result = await pool.query(`SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text),'[]'::jsonb) AS rows FROM ${table} t`);
+    data.push({ name: relation.relname, rows: result.rows[0].rows });
+  }
+  return { relations, attributes, triggers, constraints, indexes, policies, data };
+}
+
 integration('isolated quarantine durably receives synthetic events without touching finance', async () => {
   assertDisposableLocalTestDatabase(process.env.TEST_DATABASE_URL);
   const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
   let restricted; let server;
   try {
     await migrate(pool);
-    await pool.query(await fs.readFile(new URL('../deploy/inplace/quarantine-schema.sql', import.meta.url), 'utf8'));
     const sourceKey = `synthetic-quarantine-${process.pid}`;
     await createBankSource(pool, { sourceKey, sourceType: 'ANDROID_NOTIFICATION', displayName: 'Synthetic' });
     const one = await createBankDeviceCredential(pool, { sourceKey, displayName: 'Synthetic 1' });
     const two = await createBankDeviceCredential(pool, { sourceKey, displayName: 'Synthetic 2' });
+    assert.equal((await authenticateBankDevice(pool, one.token, { updateLastUsed: false })).ok, true);
+    await assert.rejects(authenticateBankDevice(pool, one.token, { quarantineView: true }), /read only/);
+    const originalPublic = await snapshotPublic(pool);
+    await pool.query(await fs.readFile(new URL('../deploy/inplace/quarantine-schema.sql', import.meta.url), 'utf8'));
+    assert.deepEqual(await snapshotPublic(pool), originalPublic, 'schema must not change existing public relations, ACLs, triggers or data');
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM pg_constraint WHERE conrelid='buhguy_quarantine.inbox'::regclass AND contype='f'")).rows[0].n, 0);
+    await assert.rejects(pool.query("INSERT INTO buhguy_quarantine.inbox(bank_source_id,event_key,event_sha256,event) VALUES(0,repeat('a',64),repeat('b',64),'{}')"), error => error.code === '23514');
     await pool.query(await fs.readFile(new URL('../deploy/inplace/quarantine-role.sql', import.meta.url), 'utf8'));
+    assert.deepEqual(await snapshotPublic(pool), originalPublic, 'role grants must not change existing public relations, ACLs, triggers or data');
     const url = new URL(process.env.TEST_DATABASE_URL); url.username = 'buhguy_quarantine';
     // Docker CI uses password auth; local synthetic clusters may use trust.
     // The test password is read from the test-only URL and is never logged.
@@ -33,6 +79,8 @@ integration('isolated quarantine durably receives synthetic events without touch
     }
     restricted = new pg.Pool({ connectionString: url.toString() });
     await assertQuarantineRole(restricted);
+    await assert.rejects(restricted.query('SELECT id FROM public.bank_sources'), error => error.code === '42501');
+    await assert.rejects(restricted.query('SELECT id FROM public.bank_device_credentials'), error => error.code === '42501');
     await pool.query('GRANT INSERT ON public.bank_transactions TO buhguy_quarantine');
     await assert.rejects(assertQuarantineRole(restricted), /ROLE_WRITES_PUBLIC/);
     await pool.query('REVOKE INSERT ON public.bank_transactions FROM buhguy_quarantine');
@@ -50,10 +98,18 @@ integration('isolated quarantine durably receives synthetic events without touch
     const event = { sourceKey, sourceEventId: 'synthetic-old', observedAt: 'untrusted', eventTime: null, payload: { text: 'synthetic only' } };
     const post = (item, token) => fetch(base, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(item) });
     let response = await post(event, one.token); assert.equal(response.status, 201); assert.equal((await response.json()).status, 'created');
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM buhguy_quarantine.inbox')).rows[0].n, 1, '201 requires a committed row');
+    await pool.query('REVOKE INSERT (bank_source_id,event_key,event_sha256,event) ON buhguy_quarantine.inbox FROM buhguy_quarantine');
+    response = await post({ ...event, sourceEventId: 'write-denied' }, one.token); assert.equal(response.status, 503);
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM buhguy_quarantine.inbox')).rows[0].n, 1, 'failed insert must not be acknowledged or stored');
+    await pool.query('GRANT INSERT (bank_source_id,event_key,event_sha256,event) ON buhguy_quarantine.inbox TO buhguy_quarantine');
     response = await post(event, two.token); assert.equal(response.status, 200); assert.equal((await response.json()).status, 'duplicate');
     response = await post({ ...event, payload: { text: 'different' } }, one.token); assert.equal(response.status, 201);
     response = await post({ ...event, sourceEventId: 'synthetic-repost' }, one.token); assert.equal(response.status, 201);
     response = await post({ ...event, sourceEventId: 'unauthorized' }, 'invalid'); assert.equal(response.status, 503);
+    await pool.query('UPDATE public.bank_sources SET enabled=false WHERE source_key=$1', [sourceKey]);
+    response = await post({ ...event, sourceEventId: 'disabled-source' }, one.token); assert.equal(response.status, 503);
+    await pool.query('UPDATE public.bank_sources SET enabled=true WHERE source_key=$1', [sourceKey]);
     const parallel = await Promise.all([post({ ...event, sourceEventId: 'simultaneous' }, one.token), post({ ...event, sourceEventId: 'simultaneous' }, two.token)]);
     assert.deepEqual(parallel.map(item => item.status).sort(), [201, 503]);
     response = await post({ ...event, sourceEventId: 'simultaneous' }, two.token); assert.equal(response.status, 200);

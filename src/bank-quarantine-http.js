@@ -19,7 +19,7 @@ function readBody(req) {
 }
 
 // Prototype has no timers, normalization, event processing, reconciliation or ledger writer.
-export function createBankQuarantineServer({ pool, guard, authenticate = (p, token) => authenticateBankDevice(p, token, { updateLastUsed: false }) } = {}) {
+export function createBankQuarantineServer({ pool, guard, authenticate = (p, token) => authenticateBankDevice(p, token, { updateLastUsed: false, quarantineView: true }) } = {}) {
   if (!pool || typeof guard !== 'function') throw new Error('pool and disk guard required');
   let busy = false;
   const server = http.createServer(async (req, res) => {

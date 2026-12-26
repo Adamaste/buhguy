@@ -17,6 +17,11 @@ export async function assertQuarantineRole(pool) {
       has_table_privilege(current_user,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR
       has_any_column_privilege(current_user,c.oid,'INSERT,UPDATE,REFERENCES'))`);
   if (unsafe.rows?.[0]?.n !== 0) throw new Error('ROLE_WRITES_PUBLIC');
+  const auth = await pool.query(`SELECT
+    has_table_privilege(current_user,'buhguy_quarantine.device_auth','SELECT') AS can_use_view,
+    has_any_column_privilege(current_user,'public.bank_device_credentials','SELECT') AS direct_credentials,
+    has_any_column_privilege(current_user,'public.bank_sources','SELECT') AS direct_sources`);
+  if (!auth.rows?.[0]?.can_use_view || auth.rows[0].direct_credentials || auth.rows[0].direct_sources) throw new Error('ROLE_AUTH_VIEW_UNSAFE');
   const inbox = await pool.query(`SELECT
     has_column_privilege(current_user,'buhguy_quarantine.inbox','id','SELECT') AND
     has_column_privilege(current_user,'buhguy_quarantine.inbox','bank_source_id','SELECT') AND

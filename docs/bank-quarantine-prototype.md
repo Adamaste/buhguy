@@ -25,6 +25,16 @@ The SQL file is a proposed standalone schema, outside the migration directory.
 It must not be applied to production without separate approval. It has no automatic
 retention or deletion. The application role in the synthetic test can access the
 inbox and authenticate devices but is denied insertion into financial tables.
+The inbox intentionally has no foreign keys to existing financial tables: creation
+does not add triggers or grants to them. Authentication reads a narrowly scoped,
+security-barrier view inside the new schema, owned by a trusted provisioning role;
+the runtime role cannot read the underlying credential or source tables directly.
+Provisioning must verify the view owner's effective privileges and any row-level
+security on the source tables. Internal positivity, posted-pair and uniqueness
+constraints remain. The authenticated source ID is established by the read-only
+view, not an inbox foreign key: if a source is later deleted, its retained inbox
+rows can become orphaned and require manual investigation. No cleanup or posting
+may be automated to resolve that condition.
 
 Each POST is serialized and checks free space, free inodes and WAL both before
 authentication and immediately before writing. It returns 503 on measurement,
@@ -63,14 +73,18 @@ never redirect it to shared logs, chats or GitHub.
 
 ## Before any production decision
 
-- Confirm phone versions, pending queue sizes, actual retry behavior, Caddy request
-  limits and currently available disk/WAL. Background WorkManager retries can run
+- Confirm phone versions, pending queue sizes, actual retry behavior and currently
+  available disk/WAL. Background WorkManager retries can run
   even without opening the app.
 - Obtain a fresh full externally verified backup, or explicitly agree how its
   absence affects the deployment risk. Establish a disk-capacity stop policy.
 - Independently review schema/role ownership and least privilege, credentials,
   transport, timeout handling, the unprocessed inbox, resource limits,
   and preservation of existing isolation. The synthetic test is not a VPS test.
+- Compare existing financial-table definitions, triggers, ACLs and contents before
+  and after provisioning, and verify direct table reads and all financial writes
+  are denied to the runtime role. The view owner must be trusted and its RLS
+  semantics checked; abort if they differ from the tested arrangement.
 - Verify successful CI of the standalone managed process and its rollback,
   the exact artifact and production dependencies. Do not remove the marker
   or alter the bank/FNS units as part of this prototype.
@@ -104,6 +118,20 @@ never redirect it to shared logs, chats or GitHub.
    Preserve the inbox and all its data: phones may already have marked messages
    SENT. Do not roll back by dropping the schema or replaying its contents. A
    complete review and tested promotion workflow is a separate future stage.
+
+No live synthetic credential is provisioned by this candidate. An authenticated
+201 test against the actual production endpoint requires a separately approved
+test identity strategy that neither changes existing credentials nor exposes a
+test bypass to real traffic. A synthetic isolated test does not prove that the
+production endpoint can authenticate either phone.
+
+The guard requires at least 1792 MiB free, at least 10,000 free inodes and WAL at
+or below 256 MiB throughout intake. These are refusal thresholds, not a headroom
+guarantee. Before installation, budget the verified release, temporary transfer,
+database/WAL growth and contingency above 1792 MiB; remeasure after each step.
+Stop rather than enabling intake if that budget cannot be maintained. On the last
+reported 1864 MiB free the roughly 72 MiB gap is tight; remeasure live and do not
+assume room for an unbounded outbox or a full backup.
 
 The previously installed ae78 runtime manifest was checked read-only; a real
 rollback of a deployed version has not yet been rehearsed. PR #202 is a dependency
